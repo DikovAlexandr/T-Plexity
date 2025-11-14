@@ -1,5 +1,3 @@
-"""LLM client for answering questions based on search results."""
-
 import asyncio
 import logging
 from typing import List, Dict, Any
@@ -120,6 +118,7 @@ class LLMClient:
             doc_text = f"Документ {i}:\n"
             doc_text += f"Канал: {metadata.get('channel_username', 'N/A')}\n"
             doc_text += f"Дата: {metadata.get('date', 'N/A')}\n"
+            doc_text += f"Ссылка: {metadata.get('url', 'N/A')}\n"
             doc_text += f"Текст: {content}\n"
             
             context_parts.append(doc_text)
@@ -137,7 +136,7 @@ class LLMClient:
         Returns:
             Formatted prompt string
         """
-        prompt = f"""Ты - помощник, который отвечает на вопросы на основе предоставленного контекста.
+        prompt = f"""Ты - специалист в области финансов и инвестиций. Твоя задача - отвечать на вопросы, базируясь на контексте, который ты получишь.
 
 Контекст (релевантные посты из Telegram-каналов):
 
@@ -146,11 +145,13 @@ class LLMClient:
 Вопрос пользователя: {question}
 
 Инструкции:
-1. Отвечай только на основе предоставленного контекста
-2. Если в контексте нет информации для ответа, скажи об этом
-3. Указывай источники информации (канал и дату), если это уместно
-4. Давай конкретный и структурированный ответ
-5. Используй профессиональный, но понятный язык
+1. Отвечай на основе предоставленного контекста
+2. Отвечай только на вопросы из сферы финансов, инвестиций и бизнеса. Если клиент задал вопрос не по теме, ответь "Я могу отвечать только на вопросы из сфер финансов и инвестиций"
+3. Указывай источники информации (канал и дату), а также добавляй ссылки на конкретные посты из контекста
+4. Когда ссылаешься на контекст, указывай конкретный пост, а не просто "Документ 2"
+5. Давай конкретный и структурированный ответ
+6. Используй профессиональный, но понятный язык
+7. Твой ответ должен быть кратким и чётко сформулированным
 
 Ответ:"""
         
@@ -170,20 +171,31 @@ class LLMClient:
             # Parse response structure to extract text
             response_dict = response.model_dump(mode='json', exclude_none=True)
             
-            # Navigate through response structure to get the answer
-            # Adjust this based on actual response structure
+            # Navigate through the actual response structure
+            # Structure: result -> artifacts -> [0] -> parts -> [0] -> text
             if 'result' in response_dict:
                 result = response_dict['result']
-                if 'message' in result:
-                    message = result['message']
-                    if 'parts' in message:
-                        for part in message['parts']:
-                            if part.get('kind') == 'text':
-                                return part.get('text', '')
+                
+                # Check for artifacts array
+                if 'artifacts' in result and isinstance(result['artifacts'], list) and len(result['artifacts']) > 0:
+                    first_artifact = result['artifacts'][0]
+                    
+                    # Get parts array from artifact
+                    if 'parts' in first_artifact and isinstance(first_artifact['parts'], list):
+                        for part in first_artifact['parts']:
+                            if part.get('kind') == 'text' and 'text' in part:
+                                return part['text']
             
-            # Fallback: convert entire response to string
-            logger.warning("Could not parse response structure, returning full response")
-            return str(response_dict)
+            # Fallback: try to find text in any part of the response
+            logger.warning("Could not find text in expected structure, searching response...")
+            response_str = str(response_dict)
+            
+            # If we can see the response has text but couldn't parse it properly
+            if "'text':" in response_str or '"text":' in response_str:
+                logger.error(f"Response structure unexpected. Full response: {response_dict}")
+                return "Извините, получен ответ от модели, но не удалось его корректно распарсить."
+            
+            return "Извините, не удалось получить ответ от модели."
         
         except Exception as e:
             logger.error(f"Failed to extract answer from response: {str(e)}")
