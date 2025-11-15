@@ -31,7 +31,7 @@ class EmbeddingServiceSettings(BaseSettings):
         description="Use local sentence-transformers model instead of OpenAI"
     )
     local_model_name: str = Field(
-        default="jinaai/jina-embeddings-v4",
+        default="ai-forever/FRIDA",
         env="LOCAL_MODEL_NAME",
         description="HuggingFace model name for local inference. "
                    "jina-embeddings-v4: 2048 dimensions, supports up to 32K tokens. "
