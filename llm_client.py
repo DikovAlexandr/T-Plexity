@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from datetime import datetime
 from typing import List, Dict, Any
 from uuid import uuid4
 
@@ -37,7 +38,8 @@ class LLMClient:
     async def answer_question(
         self,
         question: str,
-        context_documents: List[Dict[str, Any]]
+        context_documents: List[Dict[str, Any]],
+        chat_history: str = ""
     ) -> str:
         """
         Answer a question using the LLM based on provided context documents.
@@ -45,6 +47,7 @@ class LLMClient:
         Args:
             question: User's question
             context_documents: List of relevant documents from search results
+            chat_history: Formatted chat history string
             
         Returns:
             LLM's answer as a string
@@ -56,7 +59,7 @@ class LLMClient:
             context = self._build_context(context_documents)
             
             # Create prompt
-            prompt = self._create_prompt(question, context)
+            prompt = self._create_prompt(question, context, chat_history)
             
             # Call LLM API
             async with httpx.AsyncClient(timeout=self.timeout) as httpx_client:
@@ -125,20 +128,35 @@ class LLMClient:
         
         return "\n---\n".join(context_parts)
     
-    def _create_prompt(self, question: str, context: str) -> str:
+    def _create_prompt(self, question: str, context: str, chat_history: str = "") -> str:
         """
         Create a prompt for the LLM with question and context.
         
         Args:
             question: User's question
             context: Context documents
+            chat_history: Formatted chat history
             
         Returns:
             Formatted prompt string
         """
+        # Get current date
+        current_datetime = datetime.now().strftime("%d.%m.%Y %H:%M")
+        
+        # Build history section if available
+        history_section = ""
+        if chat_history:
+            history_section = f"""
+История диалога:
+{chat_history}
+
+"""
+        
         prompt = f"""Ты - специалист в области финансов и инвестиций. Твоя задача - отвечать на вопросы, базируясь на контексте, который ты получишь.
 
-Контекст (релевантные посты из Telegram-каналов):
+Текущая дата и время: {current_datetime}. Ты можешь использовать её для ответа, если это релевантно вопросу.
+
+{history_section}Контекст (релевантные посты из Telegram-каналов):
 
 {context}
 
@@ -147,11 +165,12 @@ class LLMClient:
 Инструкции:
 1. Отвечай на основе предоставленного контекста
 2. Отвечай только на вопросы из сферы финансов, инвестиций и бизнеса. Если клиент задал вопрос не по теме, ответь "Я могу отвечать только на вопросы из сфер финансов и инвестиций"
-3. Указывай источники информации (канал и дату), а также добавляй ссылки на конкретные посты из контекста
+3. Обязательно указывай источники информации (канал и дату), а также добавляй ссылки на конкретные посты из контекста
 4. Когда ссылаешься на контекст, указывай конкретный пост, а не просто "Документ 2"
 5. Давай конкретный и структурированный ответ
 6. Используй профессиональный, но понятный язык
 7. Твой ответ должен быть кратким и чётко сформулированным
+8. В конце выведи список источников
 
 Ответ:"""
         
@@ -205,7 +224,8 @@ class LLMClient:
 def run_llm_query(
     question: str,
     context_documents: List[Dict[str, Any]],
-    base_url: str
+    base_url: str,
+    chat_history: str = ""
 ) -> str:
     """
     Synchronous wrapper for answering questions with LLM.
@@ -214,9 +234,10 @@ def run_llm_query(
         question: User's question
         context_documents: List of relevant documents
         base_url: LLM API base URL
+        chat_history: Formatted chat history (optional)
         
     Returns:
         Answer from the LLM
     """
     client = LLMClient(base_url)
-    return asyncio.run(client.answer_question(question, context_documents))
+    return asyncio.run(client.answer_question(question, context_documents, chat_history))

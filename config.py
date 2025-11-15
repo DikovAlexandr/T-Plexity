@@ -37,6 +37,10 @@ class Config:
         "https://6adce28a-8257-454b-8720-8d710da80f13-agent.ai-agent.inference.cloud.ru"
     )
     
+    # Chat History / Redis Configuration
+    REDIS_URI: str = os.getenv("REDIS_URI", "redis://localhost:6379")
+    MAX_HISTORY_MESSAGES: int = int(os.getenv("MAX_HISTORY_MESSAGES", "10"))
+    
     # Logging
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
     LOG_FORMAT: str = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"

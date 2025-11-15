@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import sys
 import textwrap
@@ -8,7 +9,8 @@ from dotenv import load_dotenv
 from config import Config
 from document_processor import DocumentProcessor
 from hybrid_search import HybridSearchEngine
-from llm_client import run_llm_query
+from llm_client import LLMClient
+from chat_history_manager import ChatHistoryManager
 
 # Load environment variables
 load_dotenv()
@@ -68,16 +70,83 @@ def print_search_results(results: list, query: str) -> None:
         print("-" * 80)
 
 
-def main(
+async def process_query(
+    search_engine: HybridSearchEngine,
+    llm_client: LLMClient,
+    history_manager: ChatHistoryManager,
+    query: str,
+    thread_id: str,
+    logger: logging.Logger
+) -> str:
+    """
+    Process a single query with history context.
+    
+    Args:
+        search_engine: Initialized hybrid search engine
+        llm_client: Initialized LLM client
+        history_manager: Initialized chat history manager
+        query: User's question
+        thread_id: Conversation thread ID
+        logger: Logger instance
+        
+    Returns:
+        LLM's answer
+    """
+    # Perform hybrid search
+    logger.info(f"Performing search for: '{query}'")
+    results = search_engine.search(
+        query=query,
+        k=Config.DEFAULT_K,
+        alpha=Config.DEFAULT_ALPHA
+    )
+    
+    # Display results
+    print_search_results(results, query)
+    
+    # Get top documents for LLM
+    top_documents = results[:Config.TOP_N_FOR_LLM]
+    
+    # Get chat history
+    history = await history_manager.get_history(thread_id)
+    formatted_history = history_manager.format_history_for_prompt(
+        history,
+        max_messages=Config.MAX_HISTORY_MESSAGES
+    )
+    
+    # Generate LLM answer with history context
+    logger.info(f"Generating LLM answer using top {Config.TOP_N_FOR_LLM} documents...")
+    if history:
+        logger.info(f"Using context from {len(history)} previous messages")
+    
+    answer = await llm_client.answer_question(
+        question=query,
+        context_documents=top_documents,
+        chat_history=formatted_history
+    )
+    
+    # Save to history
+    await history_manager.add_message(thread_id, "user", query)
+    await history_manager.add_message(thread_id, "assistant", answer)
+    
+    # Get updated history count
+    updated_history = await history_manager.get_history(thread_id)
+    logger.info(f"History now contains {len(updated_history)} messages")
+    
+    return answer
+
+
+async def main_async(
     messages_path: Optional[str] = None,
-    test_query: Optional[str] = None
+    test_query: Optional[str] = None,
+    thread_id: str = "default_user"
 ) -> None:
     """
-    Main application entry point.
+    Main application entry point with chat history support.
     
     Args:
         messages_path: Path to JSONL file with Telegram messages (uses config default if None)
         test_query: Query to test search with (uses default if None)
+        thread_id: Conversation thread ID (default: "default_user")
     """
     # Setup
     setup_logging()
@@ -101,27 +170,28 @@ def main(
         logger.info("Initializing hybrid search engine...")
         search_engine = HybridSearchEngine(messages)
         
-        # Perform test search
-        query = test_query or "инфляция и ключевая ставка"
-        logger.info(f"Performing test search: '{query}'")
+        # Initialize LLM client
+        logger.info("Initializing LLM client...")
+        llm_client = LLMClient(Config.LLM_BASE_URL)
         
-        results = search_engine.search(
-            query=query,
-            k=Config.DEFAULT_K,
-            alpha=Config.DEFAULT_ALPHA
-        )
-        
-        # Display results
-        print_search_results(results, query)
-        
-        # Generate LLM answer
-        logger.info(f"Generating LLM answer using top {Config.TOP_N_FOR_LLM} documents...")
-        try:
-            top_documents = results[:Config.TOP_N_FOR_LLM]
-            answer = run_llm_query(
-                question=query,
-                context_documents=top_documents,
-                base_url=Config.LLM_BASE_URL
+        # Initialize chat history manager
+        logger.info("Connecting to Redis for chat history...")
+        async with ChatHistoryManager(Config.REDIS_URI, Config.MAX_HISTORY_MESSAGES) as history_manager:
+            
+            # Process query with history
+            query = test_query or "Какие новости в мире инвестиций были позавчера?"
+            
+            print("\n" + "=" * 80)
+            print(f"Thread ID: {thread_id}")
+            print("=" * 80 + "\n")
+            
+            answer = await process_query(
+                search_engine=search_engine,
+                llm_client=llm_client,
+                history_manager=history_manager,
+                query=query,
+                thread_id=thread_id,
+                logger=logger
             )
             
             print("\n" + "=" * 80)
@@ -129,9 +199,6 @@ def main(
             print("=" * 80)
             print(answer)
             print("=" * 80)
-        except Exception as e:
-            logger.error(f"Failed to generate LLM answer: {e}")
-            print(f"\nFailed to generate LLM answer: {e}")
         
         logger.info("Application completed successfully")
         
@@ -153,7 +220,22 @@ def main(
         sys.exit(1)
 
 
+def main(
+    messages_path: Optional[str] = None,
+    test_query: Optional[str] = None,
+    thread_id: str = "default_user"
+) -> None:
+    """
+    Synchronous wrapper for main_async.
+    
+    Args:
+        messages_path: Path to JSONL file with Telegram messages
+        test_query: Query to test search with
+        thread_id: Conversation thread ID
+    """
+    asyncio.run(main_async(messages_path, test_query, thread_id))
+
+
 if __name__ == "__main__":
-    # Entry point for command-line execution
     main()
 
