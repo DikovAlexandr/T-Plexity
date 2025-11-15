@@ -11,4 +11,5 @@ langchain-core==1.0.4
 langchain-community==0.4.1
 numpy==2.3.4
 a2a-sdk
+openai
 

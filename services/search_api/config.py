@@ -76,12 +76,22 @@ class SearchServiceSettings(BaseSettings):
     llm_api_url: Optional[str] = Field(
         default=None,
         env="LLM_API_URL",
-        description="Base URL for LLM API (A2A). If not set, answer generation will be disabled."
+        description="Base URL for LLM API. If not set, answer generation will be disabled."
     )
     llm_enabled: bool = Field(
         default=False,
         env="LLM_ENABLED",
         description="Enable LLM-based answer generation"
+    )
+    llm_provider: str = Field(
+        default="openai",
+        env="LLM_PROVIDER",
+        description="LLM provider: 'openai' (vLLM compatible) or 'a2a'"
+    )
+    llm_model_name: str = Field(
+        default="QuantTrio/Qwen3-VL-30B-A3B-Instruct-AWQ",
+        env="LLM_MODEL_NAME",
+        description="Model name for OpenAI-compatible provider (used with vLLM)"
     )
     llm_timeout: float = Field(
         default=300.0,

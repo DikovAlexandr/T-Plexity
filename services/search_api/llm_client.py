@@ -10,8 +10,12 @@ try:
     A2A_AVAILABLE = True
 except ImportError:
     A2A_AVAILABLE = False
-    logger = logging.getLogger(__name__)
-    logger.warning("a2a-sdk not installed. LLM functionality will be disabled.")
+
+try:
+    from openai import AsyncOpenAI
+    OPENAI_AVAILABLE = True
+except ImportError:
+    OPENAI_AVAILABLE = False
 
 from services.shared.models import TelegramMessage, SearchResult
 from services.search_api.config import settings
@@ -26,7 +30,9 @@ class LLMClient:
     def __init__(
         self,
         base_url: Optional[str] = None,
-        timeout: float = 300.0
+        timeout: float = 300.0,
+        provider: Optional[str] = None,
+        model_name: Optional[str] = None
     ):
         """
         Initialize the LLM client.
@@ -34,16 +40,32 @@ class LLMClient:
         Args:
             base_url: Base URL for the LLM API (if None, uses settings)
             timeout: Request timeout in seconds (default 5 minutes)
+            provider: LLM provider ('a2a' or 'openai'). If None, uses settings
+            model_name: Model name for OpenAI provider
         """
-        if not A2A_AVAILABLE:
-            raise ImportError("a2a-sdk is not installed. Install it with: pip install a2a-sdk")
-        
         self.base_url = base_url or getattr(settings, 'llm_api_url', None)
         if not self.base_url:
             raise ValueError("LLM API URL not configured. Set LLM_API_URL environment variable.")
         
-        self.timeout = httpx.Timeout(timeout)
-        logger.info(f"LLM client initialized with base_url: {self.base_url}")
+        self.provider = provider or getattr(settings, 'llm_provider', 'openai')
+        self.model_name = model_name or getattr(settings, 'llm_model_name', 'QuantTrio/Qwen3-VL-30B-A3B-Instruct-AWQ')
+        self.timeout = timeout
+        
+        # Validate provider availability
+        if self.provider == 'a2a' and not A2A_AVAILABLE:
+            raise ImportError("a2a-sdk is not installed. Install it with: pip install a2a-sdk")
+        if self.provider == 'openai' and not OPENAI_AVAILABLE:
+            raise ImportError("openai is not installed. Install it with: pip install openai")
+        
+        # Initialize OpenAI client if needed
+        if self.provider == 'openai':
+            self.openai_client = AsyncOpenAI(
+                base_url=self.base_url,
+                api_key="sk-no-key-required",  # vLLM doesn't require API key
+                timeout=timeout
+            )
+        
+        logger.info(f"LLM client initialized with provider: {self.provider}, base_url: {self.base_url}")
     
     async def answer_question(
         self,
@@ -61,7 +83,7 @@ class LLMClient:
             LLM's answer as a string
         """
         try:
-            logger.info(f"Answering question with {len(search_results)} context documents")
+            logger.info(f"Answering question with {len(search_results)} context documents using {self.provider}")
             
             # Build context from search results
             context = self._build_context(search_results)
@@ -69,8 +91,63 @@ class LLMClient:
             # Create prompt
             prompt = self._create_prompt(question, context)
             
-            # Call LLM API
-            async with httpx.AsyncClient(timeout=self.timeout) as httpx_client:
+            # Call LLM API based on provider
+            if self.provider == 'openai':
+                answer = await self._answer_with_openai(prompt)
+            elif self.provider == 'a2a':
+                answer = await self._answer_with_a2a(prompt)
+            else:
+                raise ValueError(f"Unknown provider: {self.provider}")
+            
+            logger.info("Successfully received answer from LLM")
+            return answer
+        
+        except Exception as e:
+            logger.error(f"Failed to get answer from LLM: {str(e)}", exc_info=True)
+            raise
+    
+    async def _answer_with_openai(self, prompt: str) -> str:
+        """
+        Get answer using OpenAI-compatible API (vLLM).
+        
+        Args:
+            prompt: Formatted prompt
+            
+        Returns:
+            LLM's answer
+        """
+        try:
+            response = await self.openai_client.chat.completions.create(
+                model=self.model_name,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": prompt,
+                    }
+                ],
+                max_tokens=2000,
+                temperature=0.7,
+            )
+            
+            answer = response.choices[0].message.content
+            return answer if answer else "Извините, не удалось получить ответ от модели."
+        
+        except Exception as e:
+            logger.error(f"OpenAI API error: {str(e)}", exc_info=True)
+            raise
+    
+    async def _answer_with_a2a(self, prompt: str) -> str:
+        """
+        Get answer using A2A API.
+        
+        Args:
+            prompt: Formatted prompt
+            
+        Returns:
+            LLM's answer
+        """
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout)) as httpx_client:
                 resolver = A2ACardResolver(
                     httpx_client=httpx_client,
                     base_url=self.base_url,
@@ -101,12 +178,10 @@ class LLMClient:
                 
                 # Extract answer from response
                 answer = self._extract_answer(response)
-                logger.info("Successfully received answer from LLM")
-                
                 return answer
         
         except Exception as e:
-            logger.error(f"Failed to get answer from LLM: {str(e)}", exc_info=True)
+            logger.error(f"A2A API error: {str(e)}", exc_info=True)
             raise
     
     def _build_context(self, search_results: List[SearchResult]) -> str:

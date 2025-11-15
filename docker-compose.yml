@@ -32,6 +32,8 @@ services:
       context: .
       dockerfile: services/search_api/Dockerfile
     container_name: tplexity-search-api
+    env_file:
+      - .env
     environment:
       - HOST=0.0.0.0
       - PORT=8000
@@ -48,10 +50,12 @@ services:
       - SIMILARITY_FILTER_ENABLED=${SIMILARITY_FILTER_ENABLED:-false}
       - SIMILARITY_THRESHOLD=${SIMILARITY_THRESHOLD:-0.85}
       - SIMILARITY_CHECK_LIMIT=${SIMILARITY_CHECK_LIMIT:-1000}
-      - LLM_ENABLED=${LLM_ENABLED:-false}
-      - LLM_API_URL=${LLM_API_URL}
-      - LLM_TIMEOUT=${LLM_TIMEOUT:-300}
-      - LLM_CONTEXT_DOCUMENTS=${LLM_CONTEXT_DOCUMENTS:-5}
+      - LLM_ENABLED
+      - LLM_API_URL
+      - LLM_PROVIDER
+      - LLM_MODEL_NAME
+      - LLM_TIMEOUT
+      - LLM_CONTEXT_DOCUMENTS
       - LOG_LEVEL=INFO
     ports:
       - "8000:8000"
