@@ -78,10 +78,10 @@ def format_message(message_data: dict, index: int) -> str:
     
     # Format message
     result = f"<b>#{index}</b> (релевантность: {score:.2f})\n"
-    result += f"📅 {date_str}\n"
-    result += f"📢 {channel}\n\n"
+    result += f"{date_str}\n"
+    result += f"{channel}\n\n"
     result += f"{text}\n\n"
-    result += f"🔗 <a href='{url}'>Открыть в Telegram</a>"
+    result += f"<a href='{url}'>Открыть в Telegram</a>"
     
     return result
 
@@ -90,11 +90,11 @@ def format_message(message_data: dict, index: int) -> str:
 async def cmd_start(message: Message):
     """Handle /start command"""
     welcome_text = (
-        "👋 <b>Добро пожаловать в T-Plexity Bot!</b>\n\n"
+        "<b>Добро пожаловать в T-Plexity Bot!</b>\n\n"
         "Я помогаю искать информацию в инвестиционных каналах Telegram.\n\n"
-        "📝 <b>Как использовать:</b>\n"
+        "<b>Как использовать:</b>\n"
         "Просто напишите ваш вопрос или запрос, и я найду релевантные сообщения.\n\n"
-        "💡 <b>Примеры запросов:</b>\n"
+        "<b>Примеры запросов:</b>\n"
         "• \"новости про акции Apple\"\n"
         "• \"криптовалюты сегодня\"\n"
         "• \"анализ рынка\"\n\n"
@@ -107,7 +107,7 @@ async def cmd_start(message: Message):
 async def cmd_help(message: Message):
     """Handle /help command"""
     help_text = (
-        "📚 <b>Справка по использованию бота</b>\n\n"
+        "<b>Справка по использованию бота</b>\n\n"
         "<b>Основные команды:</b>\n"
         "/start - Начать работу с ботом\n"
         "/help - Показать эту справку\n"
@@ -126,7 +126,7 @@ async def cmd_help(message: Message):
 async def cmd_stats(message: Message):
     """Handle /stats command"""
     if not search_client:
-        await message.answer("❌ Сервис поиска недоступен. Попробуйте позже.")
+        await message.answer("Сервис поиска недоступен. Попробуйте позже.")
         return
     
     try:
@@ -136,9 +136,9 @@ async def cmd_stats(message: Message):
         channels = stats.get('channels', {})
         date_range = stats.get('date_range', [None, None])
         
-        stats_text = "📊 <b>Статистика базы данных</b>\n\n"
-        stats_text += f"📝 Всего сообщений: <b>{total}</b>\n"
-        stats_text += f"📢 Каналов: <b>{len(channels)}</b>\n\n"
+        stats_text = "<b>Статистика базы данных</b>\n\n"
+        stats_text += f"Всего сообщений: <b>{total}</b>\n"
+        stats_text += f"Каналов: <b>{len(channels)}</b>\n\n"
         
         if channels:
             stats_text += "<b>По каналам:</b>\n"
@@ -148,32 +148,32 @@ async def cmd_stats(message: Message):
                 stats_text += f"... и еще {len(channels) - 10} каналов\n"
         
         if date_range[0] and date_range[1]:
-            stats_text += f"\n📅 Период: {date_range[0]} - {date_range[1]}"
+            stats_text += f"\nПериод: {date_range[0]} - {date_range[1]}"
         
         await message.answer(stats_text)
         
     except Exception as e:
         logger.error(f"Error getting stats: {e}", exc_info=True)
-        await message.answer("❌ Ошибка при получении статистики.")
+        await message.answer("Ошибка при получении статистики.")
 
 
 @dp.message(F.text)
 async def handle_search(message: Message):
     """Handle search queries"""
     if not search_client:
-        await message.answer("❌ Сервис поиска недоступен. Попробуйте позже.")
+        await message.answer("Сервис поиска недоступен. Попробуйте позже.")
         return
     
     query = message.text.strip()
     
     if not query:
-        await message.answer("❌ Пожалуйста, введите запрос для поиска.")
+        await message.answer("Пожалуйста, введите запрос для поиска.")
         return
     
     # Check if LLM answers are enabled
     if settings.enable_llm_answers:
         # Show "generating" message
-        generating_msg = await message.answer("🤖 Генерирую ответ...")
+        generating_msg = await message.answer("Генерирую ответ...")
         
         try:
             # Generate answer using LLM
@@ -191,25 +191,25 @@ async def handle_search(message: Message):
             gen_time = answer_response.get('generation_time_ms', 0)
             
             if answer:
-                answer_text = f"💬 <b>Ответ на ваш вопрос:</b>\n\n"
+                answer_text = f"<b>Ответ на ваш вопрос:</b>\n\n"
                 answer_text += f"{answer}\n\n"
-                answer_text += f"📊 Использовано документов: {context_docs}\n"
-                answer_text += f"⏱ Поиск: {search_time:.0f}мс, Генерация: {gen_time:.0f}мс"
+                answer_text += f"Использовано документов: {context_docs}\n"
+                answer_text += f"Поиск: {search_time:.0f}мс, Генерация: {gen_time:.0f}мс"
                 
                 await generating_msg.edit_text(answer_text, disable_web_page_preview=not settings.enable_preview)
             else:
                 await generating_msg.edit_text(
-                    "❌ Не удалось сгенерировать ответ. Попробуйте позже."
+                    "Не удалось сгенерировать ответ. Попробуйте позже."
                 )
         
         except Exception as e:
             logger.error(f"Answer generation error: {e}", exc_info=True)
             # Fallback to regular search
-            await generating_msg.edit_text("🔍 Ищу информацию...")
+            await generating_msg.edit_text("Ищу информацию...")
             await handle_search_results(message, query, generating_msg)
     else:
         # Regular search mode
-        searching_msg = await message.answer("🔍 Ищу информацию...")
+        searching_msg = await message.answer("Ищу информацию...")
         await handle_search_results(message, query, searching_msg)
 
 
@@ -229,13 +229,13 @@ async def handle_search_results(message: Message, query: str, status_msg: Messag
         
         if not results:
             await status_msg.edit_text(
-                f"❌ По запросу <b>\"{query}\"</b> ничего не найдено.\n\n"
+                f"По запросу <b>\"{query}\"</b> ничего не найдено.\n\n"
                 "Попробуйте изменить формулировку запроса."
             )
             return
         
         # Format and send results
-        results_text = f"🔍 <b>Результаты поиска:</b> \"{query}\"\n\n"
+        results_text = f"<b>Результаты поиска:</b> \"{query}\"\n\n"
         results_text += f"Найдено: {len(results)} результатов\n\n"
         results_text += "─" * 30 + "\n\n"
         
@@ -261,7 +261,7 @@ async def handle_search_results(message: Message, query: str, status_msg: Messag
     except Exception as e:
         logger.error(f"Search error: {e}", exc_info=True)
         await status_msg.edit_text(
-            f"❌ Ошибка при выполнении поиска.\n\n"
+            f"Ошибка при выполнении поиска.\n\n"
             f"Попробуйте позже или измените запрос."
         )
 
@@ -272,7 +272,7 @@ async def handle_show_more(callback_query):
     query = callback_query.data.split(":", 1)[1]
     
     if not search_client:
-        await callback_query.answer("❌ Сервис недоступен", show_alert=True)
+        await callback_query.answer("Сервис недоступен", show_alert=True)
         return
     
     try:
@@ -292,7 +292,7 @@ async def handle_show_more(callback_query):
             return
         
         # Format all results
-        results_text = f"🔍 <b>Все результаты:</b> \"{query}\"\n\n"
+        results_text = f"<b>Все результаты:</b> \"{query}\"\n\n"
         results_text += "─" * 30 + "\n\n"
         
         for idx, result in enumerate(results, 1):
@@ -307,7 +307,7 @@ async def handle_show_more(callback_query):
     
     except Exception as e:
         logger.error(f"Error showing more results: {e}", exc_info=True)
-        await callback_query.answer("❌ Ошибка при загрузке результатов", show_alert=True)
+        await callback_query.answer("Ошибка при загрузке результатов", show_alert=True)
 
 
 async def main():
