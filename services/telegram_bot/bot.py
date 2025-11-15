@@ -169,9 +169,51 @@ async def handle_search(message: Message):
         await message.answer("❌ Пожалуйста, введите запрос для поиска.")
         return
     
-    # Show "searching" message
-    searching_msg = await message.answer("🔍 Ищу информацию...")
-    
+    # Check if LLM answers are enabled
+    if settings.enable_llm_answers:
+        # Show "generating" message
+        generating_msg = await message.answer("🤖 Генерирую ответ...")
+        
+        try:
+            # Generate answer using LLM
+            answer_response = await search_client.post(
+                "/answer",
+                json_data={
+                    "question": query,
+                    "k": settings.max_results
+                }
+            )
+            
+            answer = answer_response.get('answer', '')
+            context_docs = answer_response.get('context_documents', 0)
+            search_time = answer_response.get('search_time_ms', 0)
+            gen_time = answer_response.get('generation_time_ms', 0)
+            
+            if answer:
+                answer_text = f"💬 <b>Ответ на ваш вопрос:</b>\n\n"
+                answer_text += f"{answer}\n\n"
+                answer_text += f"📊 Использовано документов: {context_docs}\n"
+                answer_text += f"⏱ Поиск: {search_time:.0f}мс, Генерация: {gen_time:.0f}мс"
+                
+                await generating_msg.edit_text(answer_text, disable_web_page_preview=not settings.enable_preview)
+            else:
+                await generating_msg.edit_text(
+                    "❌ Не удалось сгенерировать ответ. Попробуйте позже."
+                )
+        
+        except Exception as e:
+            logger.error(f"Answer generation error: {e}", exc_info=True)
+            # Fallback to regular search
+            await generating_msg.edit_text("🔍 Ищу информацию...")
+            await handle_search_results(message, query, generating_msg)
+    else:
+        # Regular search mode
+        searching_msg = await message.answer("🔍 Ищу информацию...")
+        await handle_search_results(message, query, searching_msg)
+
+
+async def handle_search_results(message: Message, query: str, status_msg: Message):
+    """Handle search results display"""
     try:
         # Perform search
         search_response = await search_client.post(
@@ -185,7 +227,7 @@ async def handle_search(message: Message):
         results = search_response.get('results', [])
         
         if not results:
-            await searching_msg.edit_text(
+            await status_msg.edit_text(
                 f"❌ По запросу <b>\"{query}\"</b> ничего не найдено.\n\n"
                 "Попробуйте изменить формулировку запроса."
             )
@@ -209,15 +251,15 @@ async def handle_search(message: Message):
                         callback_data=f"show_more:{query}"
                     )
                 ]])
-                await searching_msg.edit_text(results_text, reply_markup=keyboard, disable_web_page_preview=not settings.enable_preview)
+                await status_msg.edit_text(results_text, reply_markup=keyboard, disable_web_page_preview=not settings.enable_preview)
             else:
-                await searching_msg.edit_text(results_text, disable_web_page_preview=not settings.enable_preview)
+                await status_msg.edit_text(results_text, disable_web_page_preview=not settings.enable_preview)
         else:
-            await searching_msg.edit_text(results_text, disable_web_page_preview=not settings.enable_preview)
+            await status_msg.edit_text(results_text, disable_web_page_preview=not settings.enable_preview)
     
     except Exception as e:
         logger.error(f"Search error: {e}", exc_info=True)
-        await searching_msg.edit_text(
+        await status_msg.edit_text(
             f"❌ Ошибка при выполнении поиска.\n\n"
             f"Попробуйте позже или измените запрос."
         )

@@ -13,6 +13,7 @@ from services.shared.models import TelegramMessage
 from services.search_api.config import settings
 from services.search_api.storage import MessageStorage
 from services.search_api.search_engine import SearchEngine
+from services.search_api.llm_client import LLMClient, A2A_AVAILABLE
 
 
 logging.basicConfig(
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 storage: Optional[MessageStorage] = None
 search_engine: Optional[SearchEngine] = None
+llm_client: Optional[LLMClient] = None
 start_time: float = time.time()
 
 
@@ -70,7 +72,7 @@ async def cleanup_task():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global storage, search_engine
+    global storage, search_engine, llm_client
     
     logger.info(f"Starting {settings.service_name} v{settings.service_version}")
     
@@ -80,6 +82,25 @@ async def lifespan(app: FastAPI):
         await search_engine.initialize()
         
         logger.info(f"Search API initialized with {len(storage.messages)} messages")
+        
+        # Initialize LLM client if enabled
+        if settings.llm_enabled and settings.llm_api_url:
+            if A2A_AVAILABLE:
+                try:
+                    llm_client = LLMClient(
+                        base_url=settings.llm_api_url,
+                        timeout=settings.llm_timeout
+                    )
+                    logger.info("LLM client initialized successfully")
+                except Exception as e:
+                    logger.error(f"Failed to initialize LLM client: {e}")
+                    llm_client = None
+            else:
+                logger.warning("LLM enabled but a2a-sdk not installed. Install with: pip install a2a-sdk")
+                llm_client = None
+        else:
+            logger.info("LLM answer generation is disabled")
+            llm_client = None
         
         # Start cleanup task if enabled
         cleanup_task_handle = None
@@ -147,6 +168,23 @@ class SearchResponse(BaseModel):
     results: List[SearchResultResponse]
     total_found: int
     search_time_ms: float
+
+
+class AnswerRequest(BaseModel):
+    question: str = Field(..., min_length=1)
+    k: int = Field(default=5, ge=1, le=20, description="Number of context documents to use")
+    filter_channel: Optional[str] = None
+    filter_date_from: Optional[datetime] = None
+    filter_date_to: Optional[datetime] = None
+    use_bm25_only: bool = False
+
+
+class AnswerResponse(BaseModel):
+    question: str
+    answer: str
+    context_documents: int
+    search_time_ms: float
+    generation_time_ms: float
 
 
 class IngestRequest(BaseModel):
@@ -218,6 +256,74 @@ async def search_messages(request: SearchRequest):
     except Exception as e:
         logger.error(f"Search error: {e}")
         raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}")
+
+
+@app.post("/answer", response_model=AnswerResponse)
+async def generate_answer(request: AnswerRequest):
+    """
+    Generate an answer to a question using LLM based on search results.
+    
+    Requires LLM_ENABLED=true and LLM_API_URL to be configured.
+    """
+    if not storage or not search_engine:
+        raise HTTPException(status_code=503, detail="Service not initialized")
+    
+    if not llm_client:
+        raise HTTPException(
+            status_code=503,
+            detail="LLM service not available. Set LLM_ENABLED=true and LLM_API_URL."
+        )
+    
+    try:
+        search_start = time.time()
+        
+        # First, perform search to get relevant documents
+        search_results = await search_engine.search(
+            query=request.question,
+            k=request.k if request.k <= settings.llm_context_documents else settings.llm_context_documents,
+            filter_channel=request.filter_channel,
+            filter_date_from=request.filter_date_from,
+            filter_date_to=request.filter_date_to,
+            use_bm25_only=request.use_bm25_only
+        )
+        
+        search_time = (time.time() - search_start) * 1000
+        
+        if not search_results:
+            return AnswerResponse(
+                question=request.question,
+                answer="Извините, не найдено релевантных документов для ответа на ваш вопрос.",
+                context_documents=0,
+                search_time_ms=search_time,
+                generation_time_ms=0
+            )
+        
+        # Generate answer using LLM
+        generation_start = time.time()
+        answer = await llm_client.answer_question(
+            question=request.question,
+            search_results=search_results
+        )
+        generation_time = (time.time() - generation_start) * 1000
+        
+        logger.info(
+            f"Generated answer for question (search: {search_time:.0f}ms, "
+            f"generation: {generation_time:.0f}ms)"
+        )
+        
+        return AnswerResponse(
+            question=request.question,
+            answer=answer,
+            context_documents=len(search_results),
+            search_time_ms=search_time,
+            generation_time_ms=generation_time
+        )
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Answer generation error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Answer generation failed: {str(e)}")
 
 
 @app.post("/ingest")

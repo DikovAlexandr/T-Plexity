@@ -34,6 +34,12 @@ class StreamlitAppSettings(BaseSettings):
         description="Streamlit page icon"
     )
     
+    enable_llm_answers: bool = Field(
+        default=False,
+        env="ENABLE_LLM_ANSWERS",
+        description="Enable LLM-based answer generation (requires LLM_ENABLED=true in Search API)"
+    )
+    
     log_level: str = Field(default="INFO", env="LOG_LEVEL")
     
     class Config:

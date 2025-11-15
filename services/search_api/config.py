@@ -1,3 +1,4 @@
+from typing import Optional
 from pydantic import Field
 from pydantic_settings import BaseSettings
 
@@ -69,6 +70,31 @@ class SearchServiceSettings(BaseSettings):
         env="SIMILARITY_CHECK_LIMIT",
         ge=1,
         description="Maximum number of recent messages to check for similarity (for performance)"
+    )
+    
+    # LLM settings for answer generation
+    llm_api_url: Optional[str] = Field(
+        default=None,
+        env="LLM_API_URL",
+        description="Base URL for LLM API (A2A). If not set, answer generation will be disabled."
+    )
+    llm_enabled: bool = Field(
+        default=False,
+        env="LLM_ENABLED",
+        description="Enable LLM-based answer generation"
+    )
+    llm_timeout: float = Field(
+        default=300.0,
+        env="LLM_TIMEOUT",
+        ge=10.0,
+        description="Timeout for LLM requests in seconds"
+    )
+    llm_context_documents: int = Field(
+        default=5,
+        env="LLM_CONTEXT_DOCUMENTS",
+        ge=1,
+        le=20,
+        description="Number of search results to use as context for LLM"
     )
     
     log_level: str = Field(default="INFO", env="LOG_LEVEL")

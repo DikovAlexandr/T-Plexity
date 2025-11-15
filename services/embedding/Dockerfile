@@ -27,9 +27,9 @@ FROM base AS dependencies
 COPY services/shared/requirements.txt /tmp/shared-requirements.txt
 COPY services/embedding/requirements.txt /tmp/requirements.txt
 
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r /tmp/shared-requirements.txt && \
-    pip install --no-cache-dir -r /tmp/requirements.txt
+RUN pip install --default-timeout=100 --no-cache-dir --upgrade pip && \
+    pip install --default-timeout=100 --no-cache-dir -r /tmp/shared-requirements.txt && \
+    pip install --default-timeout=100 --no-cache-dir -r /tmp/requirements.txt
 
 FROM dependencies AS runtime
 
@@ -50,4 +50,3 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
 # Note: For Triton, concurrency is handled by the inference server itself
 # This service uses single worker to avoid model loading overhead
 CMD ["uvicorn", "services.embedding.app:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]
-

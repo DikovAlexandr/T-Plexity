@@ -1,0 +1,218 @@
+import asyncio
+import logging
+from typing import List, Dict, Any, Optional
+from uuid import uuid4
+import httpx
+
+try:
+    from a2a.client import A2ACardResolver, A2AClient
+    from a2a.types import MessageSendParams, SendMessageRequest
+    A2A_AVAILABLE = True
+except ImportError:
+    A2A_AVAILABLE = False
+    logger = logging.getLogger(__name__)
+    logger.warning("a2a-sdk not installed. LLM functionality will be disabled.")
+
+from services.shared.models import TelegramMessage, SearchResult
+from services.search_api.config import settings
+
+
+logger = logging.getLogger(__name__)
+
+
+class LLMClient:
+    """Client for interacting with the LLM API to answer questions."""
+    
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        timeout: float = 300.0
+    ):
+        """
+        Initialize the LLM client.
+        
+        Args:
+            base_url: Base URL for the LLM API (if None, uses settings)
+            timeout: Request timeout in seconds (default 5 minutes)
+        """
+        if not A2A_AVAILABLE:
+            raise ImportError("a2a-sdk is not installed. Install it with: pip install a2a-sdk")
+        
+        self.base_url = base_url or getattr(settings, 'llm_api_url', None)
+        if not self.base_url:
+            raise ValueError("LLM API URL not configured. Set LLM_API_URL environment variable.")
+        
+        self.timeout = httpx.Timeout(timeout)
+        logger.info(f"LLM client initialized with base_url: {self.base_url}")
+    
+    async def answer_question(
+        self,
+        question: str,
+        search_results: List[SearchResult]
+    ) -> str:
+        """
+        Answer a question using the LLM based on provided search results.
+        
+        Args:
+            question: User's question
+            search_results: List of SearchResult objects from search
+            
+        Returns:
+            LLM's answer as a string
+        """
+        try:
+            logger.info(f"Answering question with {len(search_results)} context documents")
+            
+            # Build context from search results
+            context = self._build_context(search_results)
+            
+            # Create prompt
+            prompt = self._create_prompt(question, context)
+            
+            # Call LLM API
+            async with httpx.AsyncClient(timeout=self.timeout) as httpx_client:
+                resolver = A2ACardResolver(
+                    httpx_client=httpx_client,
+                    base_url=self.base_url,
+                )
+                public_card = await resolver.get_agent_card()
+                
+                client = A2AClient(
+                    httpx_client=httpx_client,
+                    agent_card=public_card,
+                )
+                
+                send_message_payload = {
+                    'message': {
+                        'role': 'user',
+                        'parts': [
+                            {'kind': 'text', 'text': prompt}
+                        ],
+                        'messageId': uuid4().hex,
+                    },
+                }
+                
+                request = SendMessageRequest(
+                    id=str(uuid4()),
+                    params=MessageSendParams(**send_message_payload)
+                )
+                
+                response = await client.send_message(request)
+                
+                # Extract answer from response
+                answer = self._extract_answer(response)
+                logger.info("Successfully received answer from LLM")
+                
+                return answer
+        
+        except Exception as e:
+            logger.error(f"Failed to get answer from LLM: {str(e)}", exc_info=True)
+            raise
+    
+    def _build_context(self, search_results: List[SearchResult]) -> str:
+        """
+        Build context string from search results.
+        
+        Args:
+            search_results: List of SearchResult objects
+            
+        Returns:
+            Formatted context string
+        """
+        context_parts = []
+        
+        for i, result in enumerate(search_results, 1):
+            message = result.message
+            score = result.score
+            
+            # Format date
+            date_str = message.date.strftime('%d.%m.%Y %H:%M') if hasattr(message.date, 'strftime') else str(message.date)
+            
+            # Format each document with metadata
+            doc_text = f"Документ {i} (релевантность: {score:.2f}):\n"
+            doc_text += f"Канал: {message.channel_username}\n"
+            doc_text += f"Дата: {date_str}\n"
+            doc_text += f"Ссылка: {message.url}\n"
+            doc_text += f"Текст: {message.text}\n"
+            
+            context_parts.append(doc_text)
+        
+        return "\n---\n".join(context_parts)
+    
+    def _create_prompt(self, question: str, context: str) -> str:
+        """
+        Create a prompt for the LLM with question and context.
+        
+        Args:
+            question: User's question
+            context: Context documents
+            
+        Returns:
+            Formatted prompt string
+        """
+        prompt = f"""Ты - специалист в области финансов и инвестиций. Твоя задача - отвечать на вопросы, базируясь на контексте, который ты получишь.
+
+Контекст (релевантные посты из Telegram-каналов):
+
+{context}
+
+Вопрос пользователя: {question}
+
+Инструкции:
+
+1. Отвечай на основе предоставленного контекста
+2. Отвечай только на вопросы из сферы финансов, инвестиций и бизнеса. Если клиент задал вопрос не по теме, ответь "Я могу отвечать только на вопросы из сфер финансов и инвестиций"
+3. Указывай источники информации (канал и дату), а также добавляй ссылки на конкретные посты из контекста
+4. Когда ссылаешься на контекст, указывай конкретный пост, а не просто "Документ 2"
+5. Давай конкретный и структурированный ответ
+6. Используй профессиональный, но понятный язык
+7. Твой ответ должен быть кратким и чётко сформулированным
+
+Ответ:"""
+        
+        return prompt
+    
+    def _extract_answer(self, response: Any) -> str:
+        """
+        Extract the answer text from LLM API response.
+        
+        Args:
+            response: Response object from the LLM API
+            
+        Returns:
+            Extracted answer text
+        """
+        try:
+            # Parse response structure to extract text
+            response_dict = response.model_dump(mode='json', exclude_none=True)
+            
+            # Navigate through the actual response structure
+            # Structure: result -> artifacts -> [0] -> parts -> [0] -> text
+            if 'result' in response_dict:
+                result = response_dict['result']
+                
+                # Check for artifacts array
+                if 'artifacts' in result and isinstance(result['artifacts'], list) and len(result['artifacts']) > 0:
+                    first_artifact = result['artifacts'][0]
+                    
+                    # Get parts array from artifact
+                    if 'parts' in first_artifact and isinstance(first_artifact['parts'], list):
+                        for part in first_artifact['parts']:
+                            if part.get('kind') == 'text' and 'text' in part:
+                                return part['text']
+            
+            # Fallback: try to find text in any part of the response
+            logger.warning("Could not find text in expected structure, searching response...")
+            response_str = str(response_dict)
+            
+            # If we can see the response has text but couldn't parse it properly
+            if "'text':" in response_str or '"text":' in response_str:
+                logger.error(f"Response structure unexpected. Full response: {response_dict}")
+                return "Извините, получен ответ от модели, но не удалось его корректно распарсить."
+            
+            return "Извините, не удалось получить ответ от модели."
+        
+        except Exception as e:
+            logger.error(f"Failed to extract answer from response: {str(e)}", exc_info=True)
+            return "Извините, не удалось обработать ответ от модели."
+

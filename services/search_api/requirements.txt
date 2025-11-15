@@ -1,13 +1,14 @@
-fastapi==0.109.0
-uvicorn==0.27.0
+fastapi
+uvicorn
 pydantic==2.12.4
 pydantic-settings==2.12.0
-httpx==0.26.0
-tenacity==8.2.3
-rank-bm25==0.2.2
-faiss-cpu==1.12.0
+httpx
+tenacity
+rank-bm25
+faiss-cpu
 langchain==1.0.5
 langchain-core==1.0.4
 langchain-community==0.4.1
 numpy==2.3.4
+a2a-sdk
 

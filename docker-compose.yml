@@ -48,6 +48,10 @@ services:
       - SIMILARITY_FILTER_ENABLED=${SIMILARITY_FILTER_ENABLED:-false}
       - SIMILARITY_THRESHOLD=${SIMILARITY_THRESHOLD:-0.85}
       - SIMILARITY_CHECK_LIMIT=${SIMILARITY_CHECK_LIMIT:-1000}
+      - LLM_ENABLED=${LLM_ENABLED:-false}
+      - LLM_API_URL=${LLM_API_URL}
+      - LLM_TIMEOUT=${LLM_TIMEOUT:-300}
+      - LLM_CONTEXT_DOCUMENTS=${LLM_CONTEXT_DOCUMENTS:-5}
       - LOG_LEVEL=INFO
     ports:
       - "8000:8000"
@@ -108,6 +112,7 @@ services:
       - SEARCH_API_URL=http://search-api:8000
       - MAX_RESULTS=${MAX_RESULTS:-5}
       - ENABLE_PREVIEW=${ENABLE_PREVIEW:-true}
+      - ENABLE_LLM_ANSWERS=${ENABLE_LLM_ANSWERS:-false}
       - LOG_LEVEL=INFO
     depends_on:
       search-api:
@@ -126,6 +131,7 @@ services:
       - MAX_RESULTS=${STREAMLIT_MAX_RESULTS:-10}
       - PAGE_TITLE=${STREAMLIT_PAGE_TITLE:-T-Plexity Search}
       - PAGE_ICON=${STREAMLIT_PAGE_ICON:-🔍}
+      - ENABLE_LLM_ANSWERS=${ENABLE_LLM_ANSWERS:-false}
       - LOG_LEVEL=INFO
     ports:
       - "8501:8501"
