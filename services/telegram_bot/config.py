@@ -1,3 +1,4 @@
+import sys
 from pydantic import Field
 from pydantic_settings import BaseSettings
 
@@ -7,7 +8,11 @@ class TelegramBotSettings(BaseSettings):
     service_version: str = "0.1.0"
     
     # Telegram Bot settings
-    bot_token: str = Field(..., env="TELEGRAM_BOT_TOKEN", description="Telegram bot token from @BotFather")
+    bot_token: str = Field(
+        default="8458362196:AAHuM87XCXcO1GfvYsxKVT7rYl_G6gplNlI",
+        env="TELEGRAM_BOT_TOKEN",
+        description="Telegram bot token from @BotFather"
+    )
     
     # Search API settings
     search_api_url: str = Field(
@@ -40,9 +45,26 @@ class TelegramBotSettings(BaseSettings):
     log_level: str = Field(default="INFO", env="LOG_LEVEL")
     
     class Config:
-        env_file = '.env'
         case_sensitive = False
 
 
-settings = TelegramBotSettings()
+try:
+    settings = TelegramBotSettings()
+except Exception as e:
+    if "bot_token" in str(e).lower() or "TELEGRAM_BOT_TOKEN" in str(e):
+        print(
+            "ОШИБКА: Не установлена переменная окружения TELEGRAM_BOT_TOKEN\n"
+            "Пожалуйста, установите токен Telegram бота:\n"
+            "  export TELEGRAM_BOT_TOKEN='ваш_токен_от_BotFather'\n"
+            "или добавьте его в файл .env:\n"
+            "  TELEGRAM_BOT_TOKEN=ваш_токен_от_BotFather\n"
+            "\n"
+            "Для получения токена:\n"
+            "  1. Откройте Telegram и найдите @BotFather\n"
+            "  2. Отправьте команду /newbot\n"
+            "  3. Следуйте инструкциям для создания бота\n"
+            "  4. Скопируйте полученный токен\n",
+            file=sys.stderr
+        )
+    raise
 

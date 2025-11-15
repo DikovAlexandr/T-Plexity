@@ -12,7 +12,7 @@ services:
       - USE_LOCAL_MODEL=${USE_LOCAL_MODEL:-true}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small}
-      - LOCAL_MODEL_NAME=${LOCAL_MODEL_NAME:-jinaai/jina-embeddings-v4}
+      - LOCAL_MODEL_NAME=${LOCAL_MODEL_NAME:-ai-forever/FRIDA}
       - BATCH_SIZE=32
       - LOG_LEVEL=INFO
     ports:
@@ -107,12 +107,14 @@ services:
       context: .
       dockerfile: services/telegram_bot/Dockerfile
     container_name: tplexity-telegram-bot
+    env_file:
+      - .env
     environment:
-      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TELEGRAM_BOT_TOKEN
       - SEARCH_API_URL=http://search-api:8000
-      - MAX_RESULTS=${MAX_RESULTS:-5}
-      - ENABLE_PREVIEW=${ENABLE_PREVIEW:-true}
-      - ENABLE_LLM_ANSWERS=${ENABLE_LLM_ANSWERS:-false}
+      - MAX_RESULTS
+      - ENABLE_PREVIEW
+      - ENABLE_LLM_ANSWERS
       - LOG_LEVEL=INFO
     depends_on:
       search-api:
