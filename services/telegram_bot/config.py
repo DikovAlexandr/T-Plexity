@@ -8,6 +8,7 @@ class TelegramBotSettings(BaseSettings):
     service_version: str = "0.1.0"
     
     # Telegram Bot settings
+    # TODO: move Telegram bot token to env file, I'm don't know why it's not working with .env file
     bot_token: str = Field(
         default="8458362196:AAHuM87XCXcO1GfvYsxKVT7rYl_G6gplNlI",
         env="TELEGRAM_BOT_TOKEN",

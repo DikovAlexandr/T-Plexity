@@ -1,5 +1,6 @@
 import logging
 import asyncio
+import re
 from typing import Optional
 from datetime import datetime
 
@@ -51,6 +52,44 @@ async def close_search_client():
     global search_client
     if search_client:
         await search_client.close()
+
+
+def convert_markdown_to_html(text: str) -> str:
+    """
+    Convert Markdown formatting to HTML.
+    This handles cases where the LLM might use Markdown despite instructions.
+    """
+    # Convert **bold** to <b>bold</b>
+    text = re.sub(r'\*\*([^\*]+)\*\*', r'<b>\1</b>', text)
+    
+    # Convert __italic__ or *italic* to <i>italic</i>
+    text = re.sub(r'__([^_]+)__', r'<i>\1</i>', text)
+    text = re.sub(r'(?<!\*)\*(?!\*)([^\*]+)\*(?!\*)', r'<i>\1</i>', text)
+    
+    # Convert [text](url) to <a href="url">text</a>
+    text = re.sub(r'\[([^\]]+)\]\(([^\)]+)\)', r'<a href="\2">\1</a>', text)
+    
+    return text
+
+
+def convert_urls_to_links(text: str) -> str:
+    """
+    Convert plain URLs to HTML links if they are not already formatted.
+    Preserves existing HTML links.
+    """
+    # Pattern to match URLs that are NOT already in HTML <a> tags or parentheses
+    # Exclude URLs in format (https://...)
+    url_pattern = r'(?<!href=")(?<!\()(?<![\[])(?<!href=\')(?<!<a )https?://[^\s<>")\]]+(?![\]>])'
+    
+    def replace_url(match):
+        url = match.group(0)
+        # Create a shortened display text (show domain + path start)
+        display = url.replace('https://', '').replace('http://', '')
+        if len(display) > 50:
+            display = display[:47] + '...'
+        return f'<a href="{url}">{display}</a>'
+    
+    return re.sub(url_pattern, replace_url, text)
 
 
 def format_message(message_data: dict, index: int) -> str:
@@ -191,12 +230,22 @@ async def handle_search(message: Message):
             gen_time = answer_response.get('generation_time_ms', 0)
             
             if answer:
-                answer_text = f"<b>Ответ на ваш вопрос:</b>\n\n"
-                answer_text += f"{answer}\n\n"
-                answer_text += f"Использовано документов: {context_docs}\n"
-                answer_text += f"Поиск: {search_time:.0f}мс, Генерация: {gen_time:.0f}мс"
+                # Convert milliseconds to seconds
+                search_sec = search_time / 1000
+                gen_sec = gen_time / 1000
                 
-                await generating_msg.edit_text(answer_text, disable_web_page_preview=not settings.enable_preview)
+                # Convert Markdown to HTML if model used it
+                formatted_answer = convert_markdown_to_html(answer)
+                
+                # Convert any remaining plain URLs to HTML links
+                formatted_answer = convert_urls_to_links(formatted_answer)
+                
+                answer_text = f"<b>Ответ на ваш вопрос:</b>\n\n"
+                answer_text += f"{formatted_answer}\n\n"
+                answer_text += f"<i>Использовано документов: {context_docs}</i>\n"
+                answer_text += f"<i>Поиск: {search_sec:.2f}с, Генерация: {gen_sec:.2f}с</i>"
+                
+                await generating_msg.edit_text(answer_text, disable_web_page_preview=True)
             else:
                 await generating_msg.edit_text(
                     "Не удалось сгенерировать ответ. Попробуйте позже."
