@@ -1,0 +1,5 @@
+pydantic==2.12.4
+pydantic-settings==2.12.0
+httpx==0.26.0
+tenacity==8.2.3
+

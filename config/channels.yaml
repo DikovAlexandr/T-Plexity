@@ -1,0 +1,116 @@
+channels:
+  - username: "eduardinvest"
+    category: "investing"
+    enabled: true
+
+  - username: "multievan"
+    category: "investing"
+    enabled: true
+
+  - username: "investingcorp"
+    category: "investing"
+    enabled: true
+
+  - username: "omyinvestments"
+    category: "broker"
+    enabled: true
+
+  - username: "alfacapital"
+    category: "broker"
+    enabled: true
+
+  - username: "selfinvestor"
+    category: "investing"
+    enabled: true
+
+  - username: "if_bonds"
+    category: "investing"
+    enabled: true
+
+  - username: "brokervtb"
+    category: "broker"
+    enabled: true
+
+  - username: "istatist"
+    category: "economics"
+    enabled: true
+
+  - username: "prostoecon"
+    category: "economics"
+    enabled: true
+
+  - username: "vneplanarus"
+    category: "economics"
+    enabled: true
+
+  - username: "InfraClub"
+    category: "investing"
+    enabled: true
+
+  - username: "Div_millioner"
+    category: "investing"
+    enabled: true
+
+  - username: "alfa_investments"
+    category: "broker"
+    enabled: true
+
+  - username: "tb_invest_official"
+    category: "broker"
+    enabled: true
+
+  - username: "lemonfortea"
+    category: "investing"
+    enabled: true
+
+  - username: "bitkogan"
+    category: "investing"
+    enabled: true
+
+  - username: "SberInvestments"
+    category: "broker"
+    enabled: true
+
+  - username: "alfawealth"
+    category: "broker"
+    enabled: true
+
+  - username: "usamarke1"
+    category: "investing"
+    enabled: true
+
+  - username: "cbonds"
+    category: "media"
+    enabled: true
+
+  - username: "centralbank_russia"
+    category: "official"
+    enabled: true
+
+  - username: "cbrstocks"
+    category: "investing"
+    enabled: true
+
+  - username: "russianmacro"
+    category: "economics"
+    enabled: true
+
+  - username: "minfin"
+    category: "official"
+    enabled: true
+
+  - username: "kommersant"
+    category: "media"
+    enabled: true
+
+  - username: "MoscowExchangeOfficial"
+    category: "official"
+    enabled: true
+
+  - username: "NataliBaff" 
+    category: "official"
+    enabled: true
+  
+  - username: "div_invest"
+    category: "official"
+    enabled: true

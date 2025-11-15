@@ -1,0 +1,5 @@
+aiogram>=3.0
+pydantic
+pydantic-settings
+httpx==0.26.0
+tenacity==8.2.3

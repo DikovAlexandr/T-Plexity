@@ -1,0 +1,84 @@
+# Git
+.git
+.gitignore
+.gitattributes
+
+# CI/CD
+.github
+.gitlab-ci.yml
+
+# Python
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+*.egg
+*.egg-info
+dist
+build
+venv
+env
+ENV
+
+# IDEs
+.vscode
+.idea
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data and logs
+data/
+db/
+*.log
+*.pkl
+*.npy
+*.index
+*.faiss
+
+# Telegram sessions
+*.session
+*.session-journal
+*_session*
+
+# Docker
+Dockerfile
+docker-compose*.yml
+.dockerignore
+
+# Documentation
+*.md
+LICENSE
+
+# Tests
+tests/
+test_*.py
+*_test.py
+
+# Temporary
+tmp/
+temp/
+*.tmp
+.pytest_cache/
+
+# Model files (will be downloaded)
+models/
+*.pt
+*.pth
+*.bin
+*.onnx
+
+# Config (mount as volume)
+.env
+.env.*
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+

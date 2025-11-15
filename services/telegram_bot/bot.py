@@ -1,0 +1,295 @@
+import logging
+import asyncio
+from typing import Optional
+from datetime import datetime
+
+from aiogram import Bot, Dispatcher, F
+from aiogram.filters import Command, CommandStart
+from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.enums import ParseMode
+
+from services.shared.http_client import ServiceClient
+from services.telegram_bot.config import settings
+
+
+logging.basicConfig(
+    level=getattr(logging, settings.log_level),
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+# Initialize bot and dispatcher
+bot = Bot(token=settings.bot_token, parse_mode=ParseMode.HTML)
+dp = Dispatcher()
+
+# Search API client
+search_client: Optional[ServiceClient] = None
+
+
+async def initialize_search_client():
+    """Initialize search API client"""
+    global search_client
+    search_client = ServiceClient(settings.search_api_url)
+    
+    # Check if search API is available
+    max_retries = 30
+    for i in range(max_retries):
+        if await search_client.health_check():
+            logger.info("Search API is available")
+            return True
+        else:
+            logger.warning(f"Search API not ready, retrying {i+1}/{max_retries}...")
+            await asyncio.sleep(2)
+    
+    logger.error("Search API is not available after retries")
+    return False
+
+
+async def close_search_client():
+    """Close search API client"""
+    global search_client
+    if search_client:
+        await search_client.close()
+
+
+def format_message(message_data: dict, index: int) -> str:
+    """Format a single search result message"""
+    text = message_data.get('text', '')
+    channel = message_data.get('channel_username', '')
+    url = message_data.get('url', '')
+    date = message_data.get('date', '')
+    score = message_data.get('score', 0)
+    
+    # Format date if it's a string
+    if isinstance(date, str):
+        try:
+            dt = datetime.fromisoformat(date.replace('Z', '+00:00'))
+            date_str = dt.strftime('%d.%m.%Y %H:%M')
+        except:
+            date_str = date
+    else:
+        date_str = str(date)
+    
+    # Truncate text if too long
+    max_text_length = 300
+    if len(text) > max_text_length:
+        text = text[:max_text_length] + "..."
+    
+    # Format message
+    result = f"<b>#{index}</b> (релевантность: {score:.2f})\n"
+    result += f"📅 {date_str}\n"
+    result += f"📢 {channel}\n\n"
+    result += f"{text}\n\n"
+    result += f"🔗 <a href='{url}'>Открыть в Telegram</a>"
+    
+    return result
+
+
+@dp.message(CommandStart())
+async def cmd_start(message: Message):
+    """Handle /start command"""
+    welcome_text = (
+        "👋 <b>Добро пожаловать в T-Plexity Bot!</b>\n\n"
+        "Я помогаю искать информацию в инвестиционных каналах Telegram.\n\n"
+        "📝 <b>Как использовать:</b>\n"
+        "Просто напишите ваш вопрос или запрос, и я найду релевантные сообщения.\n\n"
+        "💡 <b>Примеры запросов:</b>\n"
+        "• \"новости про акции Apple\"\n"
+        "• \"криптовалюты сегодня\"\n"
+        "• \"анализ рынка\"\n\n"
+        "Используйте /help для получения дополнительной информации."
+    )
+    await message.answer(welcome_text)
+
+
+@dp.message(Command("help"))
+async def cmd_help(message: Message):
+    """Handle /help command"""
+    help_text = (
+        "📚 <b>Справка по использованию бота</b>\n\n"
+        "<b>Основные команды:</b>\n"
+        "/start - Начать работу с ботом\n"
+        "/help - Показать эту справку\n"
+        "/stats - Показать статистику базы данных\n\n"
+        "<b>Поиск:</b>\n"
+        "Просто напишите ваш запрос в чат. Бот найдет наиболее релевантные сообщения "
+        "из отслеживаемых инвестиционных каналов.\n\n"
+        "<b>Ограничения:</b>\n"
+        f"Максимум результатов: {settings.max_results}\n"
+        "Поиск работает по содержимому сообщений из каналов."
+    )
+    await message.answer(help_text)
+
+
+@dp.message(Command("stats"))
+async def cmd_stats(message: Message):
+    """Handle /stats command"""
+    if not search_client:
+        await message.answer("❌ Сервис поиска недоступен. Попробуйте позже.")
+        return
+    
+    try:
+        stats = await search_client.get("/stats")
+        
+        total = stats.get('total_messages', 0)
+        channels = stats.get('channels', {})
+        date_range = stats.get('date_range', [None, None])
+        
+        stats_text = "📊 <b>Статистика базы данных</b>\n\n"
+        stats_text += f"📝 Всего сообщений: <b>{total}</b>\n"
+        stats_text += f"📢 Каналов: <b>{len(channels)}</b>\n\n"
+        
+        if channels:
+            stats_text += "<b>По каналам:</b>\n"
+            for channel, count in list(channels.items())[:10]:
+                stats_text += f"• {channel}: {count}\n"
+            if len(channels) > 10:
+                stats_text += f"... и еще {len(channels) - 10} каналов\n"
+        
+        if date_range[0] and date_range[1]:
+            stats_text += f"\n📅 Период: {date_range[0]} - {date_range[1]}"
+        
+        await message.answer(stats_text)
+        
+    except Exception as e:
+        logger.error(f"Error getting stats: {e}", exc_info=True)
+        await message.answer("❌ Ошибка при получении статистики.")
+
+
+@dp.message(F.text)
+async def handle_search(message: Message):
+    """Handle search queries"""
+    if not search_client:
+        await message.answer("❌ Сервис поиска недоступен. Попробуйте позже.")
+        return
+    
+    query = message.text.strip()
+    
+    if not query:
+        await message.answer("❌ Пожалуйста, введите запрос для поиска.")
+        return
+    
+    # Show "searching" message
+    searching_msg = await message.answer("🔍 Ищу информацию...")
+    
+    try:
+        # Perform search
+        search_response = await search_client.post(
+            "/search",
+            json_data={
+                "query": query,
+                "k": settings.max_results
+            }
+        )
+        
+        results = search_response.get('results', [])
+        
+        if not results:
+            await searching_msg.edit_text(
+                f"❌ По запросу <b>\"{query}\"</b> ничего не найдено.\n\n"
+                "Попробуйте изменить формулировку запроса."
+            )
+            return
+        
+        # Format and send results
+        results_text = f"🔍 <b>Результаты поиска:</b> \"{query}\"\n\n"
+        results_text += f"Найдено: {len(results)} результатов\n\n"
+        results_text += "─" * 30 + "\n\n"
+        
+        # Send first result in the same message
+        if results:
+            first_result = results[0]
+            results_text += format_message(first_result['message'], 1)
+            
+            # If there are more results, add inline keyboard
+            if len(results) > 1:
+                keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(
+                        text=f"Показать еще ({len(results) - 1})",
+                        callback_data=f"show_more:{query}"
+                    )
+                ]])
+                await searching_msg.edit_text(results_text, reply_markup=keyboard, disable_web_page_preview=not settings.enable_preview)
+            else:
+                await searching_msg.edit_text(results_text, disable_web_page_preview=not settings.enable_preview)
+        else:
+            await searching_msg.edit_text(results_text, disable_web_page_preview=not settings.enable_preview)
+    
+    except Exception as e:
+        logger.error(f"Search error: {e}", exc_info=True)
+        await searching_msg.edit_text(
+            f"❌ Ошибка при выполнении поиска.\n\n"
+            f"Попробуйте позже или измените запрос."
+        )
+
+
+@dp.callback_query(F.data.startswith("show_more:"))
+async def handle_show_more(callback_query):
+    """Handle 'show more' button"""
+    query = callback_query.data.split(":", 1)[1]
+    
+    if not search_client:
+        await callback_query.answer("❌ Сервис недоступен", show_alert=True)
+        return
+    
+    try:
+        # Perform search again
+        search_response = await search_client.post(
+            "/search",
+            json_data={
+                "query": query,
+                "k": settings.max_results
+            }
+        )
+        
+        results = search_response.get('results', [])
+        
+        if len(results) <= 1:
+            await callback_query.answer("Больше результатов нет", show_alert=True)
+            return
+        
+        # Format all results
+        results_text = f"🔍 <b>Все результаты:</b> \"{query}\"\n\n"
+        results_text += "─" * 30 + "\n\n"
+        
+        for idx, result in enumerate(results, 1):
+            results_text += format_message(result['message'], idx)
+            results_text += "\n\n" + "─" * 30 + "\n\n"
+        
+        await callback_query.message.edit_text(
+            results_text,
+            disable_web_page_preview=not settings.enable_preview
+        )
+        await callback_query.answer()
+    
+    except Exception as e:
+        logger.error(f"Error showing more results: {e}", exc_info=True)
+        await callback_query.answer("❌ Ошибка при загрузке результатов", show_alert=True)
+
+
+async def main():
+    """Main function to start the bot"""
+    logger.info(f"Starting {settings.service_name} v{settings.service_version}")
+    
+    # Initialize search API client
+    if not await initialize_search_client():
+        logger.error("Failed to connect to search API. Exiting.")
+        return
+    
+    try:
+        # Start polling
+        logger.info("Bot is starting...")
+        await dp.start_polling(bot)
+    except Exception as e:
+        logger.error(f"Bot error: {e}", exc_info=True)
+    finally:
+        await close_search_client()
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        logger.info("Bot stopped by user")
+

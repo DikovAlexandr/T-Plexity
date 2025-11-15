@@ -1,0 +1,148 @@
+version: '3.8'
+
+services:
+  embedding-service:
+    build:
+      context: .
+      dockerfile: services/embedding/Dockerfile
+    container_name: tplexity-embedding
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8001
+      - USE_LOCAL_MODEL=${USE_LOCAL_MODEL:-true}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small}
+      - LOCAL_MODEL_NAME=${LOCAL_MODEL_NAME:-jinaai/jina-embeddings-v4}
+      - BATCH_SIZE=32
+      - LOG_LEVEL=INFO
+    ports:
+      - "8001:8001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+    networks:
+      - tplexity-network
+
+  search-api:
+    build:
+      context: .
+      dockerfile: services/search_api/Dockerfile
+    container_name: tplexity-search-api
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000
+      - EMBEDDING_SERVICE_URL=http://embedding-service:8001
+      - STORAGE_PATH=/data/vector_store
+      - BM25_WEIGHT=0.6
+      - VECTOR_WEIGHT=0.4
+      - ENABLE_VECTOR_SEARCH=${ENABLE_VECTOR_SEARCH:-true}
+      - MAX_SEARCH_RESULTS=50
+      - CLEANUP_ENABLED=${CLEANUP_ENABLED:-false}
+      - CLEANUP_MODE=${CLEANUP_MODE:-delete}
+      - MESSAGE_RETENTION_DAYS=${MESSAGE_RETENTION_DAYS:-30}
+      - CLEANUP_INTERVAL_HOURS=${CLEANUP_INTERVAL_HOURS:-24}
+      - SIMILARITY_FILTER_ENABLED=${SIMILARITY_FILTER_ENABLED:-false}
+      - SIMILARITY_THRESHOLD=${SIMILARITY_THRESHOLD:-0.85}
+      - SIMILARITY_CHECK_LIMIT=${SIMILARITY_CHECK_LIMIT:-1000}
+      - LOG_LEVEL=INFO
+    ports:
+      - "8000:8000"
+    volumes:
+      - search-data:/data
+    depends_on:
+      embedding-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - tplexity-network
+
+  collector:
+    build:
+      context: .
+      dockerfile: services/collector/Dockerfile
+    container_name: tplexity-collector
+    environment:
+      - TELEGRAM_API_ID=${TELEGRAM_API_ID}
+      - TELEGRAM_API_HASH=${TELEGRAM_API_HASH}
+      - TELEGRAM_PHONE=${TELEGRAM_PHONE}
+      - SESSION_NAME=collector_session
+      - SEARCH_API_URL=http://search-api:8000
+      - CHANNELS_CONFIG_PATH=/app/config/channels.yaml
+      - HISTORY_LIMIT=${HISTORY_LIMIT:-200}
+      - MIN_MESSAGE_LENGTH=${MIN_MESSAGE_LENGTH:-50}
+      - MAX_MESSAGE_LENGTH=${MAX_MESSAGE_LENGTH:-10000}
+      - SKIP_EMPTY_MESSAGES=false
+      - FILTER_MEDIA_ONLY=${FILTER_MEDIA_ONLY:-true}
+      - FILTER_ADS=${FILTER_ADS:-true}
+      - BATCH_SIZE=50
+      - BATCH_TIMEOUT_SECONDS=300
+      - COLLECT_ON_STARTUP=true
+      - LOG_LEVEL=INFO
+    volumes:
+      - collector-sessions:/app/sessions
+      - ./config:/app/config:ro
+    depends_on:
+      search-api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - tplexity-network
+
+  telegram-bot:
+    build:
+      context: .
+      dockerfile: services/telegram_bot/Dockerfile
+    container_name: tplexity-telegram-bot
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - SEARCH_API_URL=http://search-api:8000
+      - MAX_RESULTS=${MAX_RESULTS:-5}
+      - ENABLE_PREVIEW=${ENABLE_PREVIEW:-true}
+      - LOG_LEVEL=INFO
+    depends_on:
+      search-api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - tplexity-network
+
+  streamlit-app:
+    build:
+      context: .
+      dockerfile: services/streamlit_app/Dockerfile
+    container_name: tplexity-streamlit-app
+    environment:
+      - SEARCH_API_URL=http://search-api:8000
+      - MAX_RESULTS=${STREAMLIT_MAX_RESULTS:-10}
+      - PAGE_TITLE=${STREAMLIT_PAGE_TITLE:-T-Plexity Search}
+      - PAGE_ICON=${STREAMLIT_PAGE_ICON:-🔍}
+      - LOG_LEVEL=INFO
+    ports:
+      - "8501:8501"
+    depends_on:
+      search-api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - tplexity-network
+
+volumes:
+  search-data:
+    driver: local
+  collector-sessions:
+    driver: local
+
+networks:
+  tplexity-network:
+    driver: bridge
+
