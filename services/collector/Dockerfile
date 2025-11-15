@@ -1,8 +1,8 @@
-FROM python:3.11-slim as base
+FROM python:3.11-slim AS base
 
 WORKDIR /app
 
-FROM base as dependencies
+FROM base AS dependencies
 
 COPY services/shared/requirements.txt /tmp/shared-requirements.txt
 COPY services/collector/requirements.txt /tmp/requirements.txt
@@ -11,7 +11,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r /tmp/shared-requirements.txt && \
     pip install --no-cache-dir -r /tmp/requirements.txt
 
-FROM dependencies as runtime
+FROM dependencies AS runtime
 
 WORKDIR /app
 

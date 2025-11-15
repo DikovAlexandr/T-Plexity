@@ -13,7 +13,7 @@
 # 2. Update search-api to use Triton HTTP/gRPC client
 # 3. API format remains the same (drop-in replacement)
 
-FROM python:3.11-slim as base
+FROM python:3.11-slim AS base
 
 WORKDIR /app
 
@@ -22,7 +22,7 @@ RUN apt-get update && apt-get install -y \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-FROM base as dependencies
+FROM base AS dependencies
 
 COPY services/shared/requirements.txt /tmp/shared-requirements.txt
 COPY services/embedding/requirements.txt /tmp/requirements.txt
@@ -31,7 +31,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r /tmp/shared-requirements.txt && \
     pip install --no-cache-dir -r /tmp/requirements.txt
 
-FROM dependencies as runtime
+FROM dependencies AS runtime
 
 WORKDIR /app
 
