@@ -38,12 +38,20 @@ class LocalEmbedder(BaseEmbedder):
     
     def __init__(self, model_name: str):
         from sentence_transformers import SentenceTransformer
+        import torch
         
         logger.info(f"Loading local model: {model_name}")
         try:
-            self.model = SentenceTransformer(model_name)
+            # Check if CUDA is available
+            device = 'cuda' if torch.cuda.is_available() else 'cpu'
+            logger.info(f"Using device: {device}")
+            if torch.cuda.is_available():
+                logger.info(f"GPU: {torch.cuda.get_device_name(0)}, Memory: {torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f} GB")
+            
+            # Load model with explicit device
+            self.model = SentenceTransformer(model_name, device=device)
             self._dimension = self.model.get_sentence_embedding_dimension()
-            logger.info(f"Model loaded successfully, dimension: {self._dimension}")
+            logger.info(f"Model loaded successfully, dimension: {self._dimension}, device: {device}")
         except Exception as e:
             logger.error(f"Failed to load model {model_name}: {e}")
             raise

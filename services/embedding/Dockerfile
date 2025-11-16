@@ -13,14 +13,19 @@
 # 2. Update search-api to use Triton HTTP/gRPC client
 # 3. API format remains the same (drop-in replacement)
 
-FROM python:3.11-slim AS base
+# Use NVIDIA CUDA base image for GPU support
+FROM nvidia/cuda:12.1.0-runtime-ubuntu22.04 AS base
 
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y \
+    python3.11 \
+    python3.11-dev \
+    python3-pip \
     build-essential \
     curl \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s /usr/bin/python3.11 /usr/bin/python
 
 FROM base AS dependencies
 

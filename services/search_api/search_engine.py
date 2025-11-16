@@ -23,11 +23,14 @@ class SearchEngine:
             self._build_bm25()
     
     async def initialize(self):
-        self.embedding_client = ServiceClient(settings.embedding_service_url)
+        self.embedding_client = ServiceClient(
+            settings.embedding_service_url,
+            timeout=settings.embedding_service_timeout
+        )
         
         is_healthy = await self.embedding_client.health_check()
         if is_healthy:
-            logger.info("Embedding service is available")
+            logger.info(f"Embedding service is available (timeout: {settings.embedding_service_timeout}s)")
         else:
             logger.warning("Embedding service is not available")
     

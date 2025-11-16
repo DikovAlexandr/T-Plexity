@@ -12,4 +12,5 @@ langchain-community==0.4.1
 numpy==2.3.4
 a2a-sdk
 openai
+redis
 

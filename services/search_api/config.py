@@ -13,6 +13,12 @@ class SearchServiceSettings(BaseSettings):
         default="http://embedding-service:8001",
         env="EMBEDDING_SERVICE_URL"
     )
+    embedding_service_timeout: float = Field(
+        default=180.0,
+        env="EMBEDDING_SERVICE_TIMEOUT",
+        ge=10.0,
+        description="Timeout for embedding service requests in seconds"
+    )
     
     storage_path: str = Field(default="/data/vector_store", env="STORAGE_PATH")
     
@@ -105,6 +111,38 @@ class SearchServiceSettings(BaseSettings):
         ge=1,
         le=20,
         description="Number of search results to use as context for LLM"
+    )
+    
+    # Chat history settings (Redis via LangChain)
+    redis_url: Optional[str] = Field(
+        default=None,
+        env="REDIS_URL",
+        description="Redis connection URL (redis://host:port/db). If not set, chat history is disabled."
+    )
+    redis_ttl: Optional[int] = Field(
+        default=None,
+        env="REDIS_TTL",
+        ge=1,
+        description="Time to live for chat history messages in seconds (None = no expiration)"
+    )
+    chat_history_enabled: bool = Field(
+        default=True,
+        env="CHAT_HISTORY_ENABLED",
+        description="Enable chat history. Requires REDIS_URL to be set."
+    )
+    max_history_messages: int = Field(
+        default=10,
+        env="MAX_HISTORY_MESSAGES",
+        ge=1,
+        le=50,
+        description="Maximum number of messages to keep in chat history per session"
+    )
+    history_context_messages: int = Field(
+        default=5,
+        env="HISTORY_CONTEXT_MESSAGES",
+        ge=0,
+        le=20,
+        description="Number of recent history messages to include in LLM prompt (0 = disabled)"
     )
     
     log_level: str = Field(default="INFO", env="LOG_LEVEL")

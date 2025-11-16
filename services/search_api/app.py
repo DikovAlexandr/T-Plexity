@@ -14,6 +14,7 @@ from services.search_api.config import settings
 from services.search_api.storage import MessageStorage
 from services.search_api.search_engine import SearchEngine
 from services.search_api.llm_client import LLMClient, A2A_AVAILABLE
+from services.search_api.chat_history import get_chat_history_manager
 
 
 logging.basicConfig(
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 storage: Optional[MessageStorage] = None
 search_engine: Optional[SearchEngine] = None
 llm_client: Optional[LLMClient] = None
+chat_history_manager = None
 start_time: float = time.time()
 
 
@@ -72,7 +74,7 @@ async def cleanup_task():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global storage, search_engine, llm_client
+    global storage, search_engine, llm_client, chat_history_manager
     
     logger.info(f"Starting {settings.service_name} v{settings.service_version}")
     
@@ -85,22 +87,33 @@ async def lifespan(app: FastAPI):
         
         # Initialize LLM client if enabled
         if settings.llm_enabled and settings.llm_api_url:
-            if A2A_AVAILABLE:
-                try:
-                    llm_client = LLMClient(
-                        base_url=settings.llm_api_url,
-                        timeout=settings.llm_timeout
-                    )
-                    logger.info("LLM client initialized successfully")
-                except Exception as e:
-                    logger.error(f"Failed to initialize LLM client: {e}")
-                    llm_client = None
-            else:
-                logger.warning("LLM enabled but a2a-sdk not installed. Install with: pip install a2a-sdk")
+            try:
+                llm_client = LLMClient(
+                    base_url=settings.llm_api_url,
+                    timeout=settings.llm_timeout
+                )
+                logger.info("LLM client initialized successfully")
+            except Exception as e:
+                logger.error(f"Failed to initialize LLM client: {e}")
                 llm_client = None
         else:
             logger.info("LLM answer generation is disabled")
             llm_client = None
+        
+        # Initialize chat history manager if enabled
+        if settings.chat_history_enabled and settings.redis_url:
+            try:
+                chat_history_manager = get_chat_history_manager()
+                if chat_history_manager.enabled:
+                    logger.info("Chat history manager initialized successfully with Redis")
+                else:
+                    logger.warning("Chat history manager disabled (Redis unavailable)")
+            except Exception as e:
+                logger.warning(f"Failed to initialize chat history manager: {e}")
+                chat_history_manager = None
+        else:
+            logger.info("Chat history is disabled (REDIS_URL not set)")
+            chat_history_manager = None
         
         # Start cleanup task if enabled
         cleanup_task_handle = None
@@ -173,6 +186,10 @@ class SearchResponse(BaseModel):
 class AnswerRequest(BaseModel):
     question: str = Field(..., min_length=1)
     k: int = Field(default=5, ge=1, le=20, description="Number of context documents to use")
+    session_id: Optional[str] = Field(
+        default=None,
+        description="Session ID for chat history (e.g., Telegram user_id or Streamlit session_id)"
+    )
     filter_channel: Optional[str] = None
     filter_date_from: Optional[datetime] = None
     filter_date_to: Optional[datetime] = None
@@ -262,6 +279,7 @@ async def search_messages(request: SearchRequest):
 async def generate_answer(request: AnswerRequest):
     """
     Generate an answer to a question using LLM based on search results.
+    Supports chat history if session_id is provided and Redis is configured.
     
     Requires LLM_ENABLED=true and LLM_API_URL to be configured.
     """
@@ -275,6 +293,41 @@ async def generate_answer(request: AnswerRequest):
         )
     
     try:
+        # Get chat history if session_id provided
+        chat_history = None
+        history_obj = None
+        if request.session_id:
+            logger.info(f"Processing request with session_id: {request.session_id}")
+            if chat_history_manager:
+                logger.debug(f"Chat history manager available, enabled: {chat_history_manager.enabled}")
+                if chat_history_manager.enabled:
+                    try:
+                        history_obj = chat_history_manager.get_history(request.session_id)
+                        if history_obj:
+                            logger.info(f"History object retrieved for session {request.session_id}")
+                            if settings.history_context_messages > 0:
+                                chat_history = chat_history_manager.format_history_for_prompt(
+                                    history_obj,
+                                    max_messages=settings.history_context_messages
+                                )
+                                if chat_history:
+                                    logger.info(f"Using {settings.history_context_messages} messages from history for session {request.session_id}")
+                                    logger.debug(f"History preview: {chat_history[:300]}...")
+                                else:
+                                    logger.info(f"No history messages found for session {request.session_id} (empty history)")
+                            else:
+                                logger.debug(f"History context messages is 0, skipping history")
+                        else:
+                            logger.warning(f"Could not get history object for session {request.session_id} (Redis may be unavailable)")
+                    except Exception as e:
+                        logger.error(f"Failed to retrieve chat history: {e}", exc_info=True)
+                else:
+                    logger.warning(f"Chat history manager is disabled (Redis unavailable or not configured)")
+            else:
+                logger.warning(f"Chat history manager is not initialized")
+        else:
+            logger.debug("No session_id provided, skipping chat history")
+        
         search_start = time.time()
         
         # First, perform search to get relevant documents
@@ -298,13 +351,43 @@ async def generate_answer(request: AnswerRequest):
                 generation_time_ms=0
             )
         
-        # Generate answer using LLM
+        # Generate answer using LLM with optional history
         generation_start = time.time()
         answer = await llm_client.answer_question(
             question=request.question,
-            search_results=search_results
+            search_results=search_results,
+            chat_history=chat_history
         )
         generation_time = (time.time() - generation_start) * 1000
+        
+        # Save to chat history if enabled
+        if request.session_id and chat_history_manager and chat_history_manager.enabled:
+            try:
+                # Get or create history object for saving (even if it was None during retrieval)
+                if not history_obj:
+                    logger.info(f"Creating new history object for session {request.session_id}")
+                    history_obj = chat_history_manager.get_history(request.session_id)
+                
+                if history_obj:
+                    try:
+                        chat_history_manager.add_user_message(history_obj, request.question)
+                        logger.debug(f"Added user message to history for session {request.session_id}")
+                        
+                        chat_history_manager.add_ai_message(history_obj, answer)
+                        logger.info(f"Saved interaction to history for session {request.session_id}")
+                        
+                        # Verify that messages were saved
+                        try:
+                            saved_messages = history_obj.messages
+                            logger.debug(f"Verified: history now contains {len(saved_messages)} messages for session {request.session_id}")
+                        except Exception as verify_error:
+                            logger.warning(f"Could not verify saved messages: {verify_error}")
+                    except Exception as save_error:
+                        logger.error(f"Failed to save messages to history: {save_error}", exc_info=True)
+                else:
+                    logger.warning(f"Could not save to history: history_obj is None for session {request.session_id}")
+            except Exception as e:
+                logger.error(f"Failed to save to chat history: {e}", exc_info=True)
         
         logger.info(
             f"Generated answer for question (search: {search_time:.0f}ms, "
@@ -416,6 +499,72 @@ def update_index():
     except Exception as e:
         logger.error(f"Update index error: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to update index: {str(e)}")
+
+
+class ClearHistoryRequest(BaseModel):
+    session_id: str = Field(..., description="Session ID to clear history for")
+
+
+@app.get("/chat-history/test/{session_id}")
+async def test_chat_history(session_id: str):
+    """Test endpoint to check chat history functionality"""
+    if not chat_history_manager:
+        return {"error": "Chat history manager not initialized", "enabled": False}
+    
+    result = {
+        "enabled": chat_history_manager.enabled if chat_history_manager else False,
+        "redis_url": chat_history_manager.redis_url if chat_history_manager else None,
+        "session_id": session_id
+    }
+    
+    if chat_history_manager and chat_history_manager.enabled:
+        try:
+            history_obj = chat_history_manager.get_history(session_id)
+            if history_obj:
+                try:
+                    messages = history_obj.messages
+                    result["messages_count"] = len(messages)
+                    result["messages"] = [
+                        {"type": type(msg).__name__, "content": msg.content[:100] if msg.content else ""} 
+                        for msg in messages[-5:]
+                    ]
+                    result["status"] = "success"
+                except Exception as read_error:
+                    result["error"] = f"Could not read messages: {str(read_error)}"
+            else:
+                result["error"] = "Could not get history object"
+        except Exception as e:
+            result["error"] = str(e)
+            result["exception_type"] = type(e).__name__
+    else:
+        result["error"] = "Chat history manager is disabled or not initialized"
+    
+    return result
+
+
+@app.post("/chat-history/clear")
+async def clear_chat_history(request: ClearHistoryRequest):
+    """
+    Clear chat history for a specific session.
+    
+    Args:
+        request: Request with session_id
+    """
+    if not chat_history_manager or not chat_history_manager.enabled:
+        raise HTTPException(
+            status_code=503,
+            detail="Chat history is not enabled. Set REDIS_URL."
+        )
+    
+    try:
+        success = chat_history_manager.clear_history(request.session_id)
+        if success:
+            return {"status": "success", "message": f"History cleared for session {request.session_id}"}
+        else:
+            raise HTTPException(status_code=500, detail="Failed to clear history")
+    except Exception as e:
+        logger.error(f"Failed to clear chat history: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to clear history: {str(e)}")
 
 
 @app.post("/cleanup")

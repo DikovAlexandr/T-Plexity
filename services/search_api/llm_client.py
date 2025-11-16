@@ -70,7 +70,8 @@ class LLMClient:
     async def answer_question(
         self,
         question: str,
-        search_results: List[SearchResult]
+        search_results: List[SearchResult],
+        chat_history: Optional[str] = None
     ) -> str:
         """
         Answer a question using the LLM based on provided search results.
@@ -78,6 +79,7 @@ class LLMClient:
         Args:
             question: User's question
             search_results: List of SearchResult objects from search
+            chat_history: Optional formatted chat history string to include in prompt
             
         Returns:
             LLM's answer as a string
@@ -88,8 +90,8 @@ class LLMClient:
             # Build context from search results
             context = self._build_context(search_results)
             
-            # Create prompt
-            prompt = self._create_prompt(question, context)
+            # Create prompt with optional history
+            prompt = self._create_prompt(question, context, chat_history)
             
             # Call LLM API based on provider
             if self.provider == 'openai':
@@ -214,25 +216,39 @@ class LLMClient:
         
         return "\n---\n".join(context_parts)
     
-    def _create_prompt(self, question: str, context: str) -> str:
+    def _create_prompt(self, question: str, context: str, chat_history: Optional[str] = None) -> str:
         """
-        Create a prompt for the LLM with question and context.
+        Create a prompt for the LLM with question, context, and optional chat history.
         
         Args:
             question: User's question
-            context: Context documents
+            context: Context documents from search
+            chat_history: Optional formatted chat history string
             
         Returns:
             Formatted prompt string
         """
+        # Build prompt with optional history
+        history_section = ""
+        if chat_history:
+            history_section = f"""
+Предыдущие сообщения в разговоре:
+
+{chat_history}
+
+Текущий вопрос пользователя: {question}
+"""
+        else:
+            history_section = f"""
+Вопрос пользователя: {question}
+"""
+        
         prompt = f"""Ты - специалист в области финансов и инвестиций. Твоя задача - отвечать на вопросы, базируясь на контексте, который ты получишь.
 
 Контекст (релевантные посты из Telegram-каналов):
 
 {context}
-
-Вопрос пользователя: {question}
-
+{history_section}
 Инструкции по форматированию:
 
 1. Используй ТОЛЬКО HTML-теги для форматирования:
@@ -242,12 +258,10 @@ class LLMClient:
    - НЕ используй Markdown (**, __, []()), только HTML!
 
 2. Отвечай на основе предоставленного контекста
-
-3. Отвечай только на вопросы из сферы финансов, инвестиций и бизнеса. Если вопрос не по теме, ответь "Я могу отвечать только на вопросы из сфер финансов и инвестиций"
-
-4. Давай конкретный и структурированный ответ
-
-5. В конце ОБЯЗАТЕЛЬНО добавь раздел с источниками в ТОЧНО таком формате:
+3. Учитывай контекст предыдущих сообщений, если они есть
+4. Отвечай только на вопросы из сферы финансов, инвестиций и бизнеса. Если вопрос не по теме, ответь "Я могу отвечать только на вопросы из сфер финансов и инвестиций"
+5. Давай конкретный и структурированный ответ
+6. В конце ОБЯЗАТЕЛЬНО добавь раздел с источниками в ТОЧНО таком формате:
 
 <b>Источники:</b>
 • <a href="https://t.me/channel/123">Канал @channel, 15.11.2024</a>

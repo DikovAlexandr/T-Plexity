@@ -215,12 +215,14 @@ async def handle_search(message: Message):
         generating_msg = await message.answer("Генерирую ответ...")
         
         try:
-            # Generate answer using LLM
+            # Generate answer using LLM with session_id (user_id for Telegram)
+            session_id = f"telegram_{message.from_user.id}"
             answer_response = await search_client.post(
                 "/answer",
                 json_data={
                     "question": query,
-                    "k": settings.max_results
+                    "k": settings.max_results,
+                    "session_id": session_id
                 }
             )
             

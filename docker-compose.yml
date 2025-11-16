@@ -6,6 +6,16 @@ services:
       context: .
       dockerfile: services/embedding/Dockerfile
     container_name: tplexity-embedding
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+        limits:
+          cpus: '4.0'
+          memory: 16G
     environment:
       - HOST=0.0.0.0
       - PORT=8001
@@ -13,8 +23,9 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small}
       - LOCAL_MODEL_NAME=${LOCAL_MODEL_NAME:-ai-forever/FRIDA}
-      - BATCH_SIZE=32
+      - BATCH_SIZE=${EMBEDDING_BATCH_SIZE:-64}
       - LOG_LEVEL=INFO
+      - CUDA_VISIBLE_DEVICES=0
     ports:
       - "8001:8001"
     healthcheck:
@@ -22,7 +33,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 40s
+      start_period: 60s
     restart: unless-stopped
     networks:
       - tplexity-network
@@ -56,6 +67,12 @@ services:
       - LLM_MODEL_NAME
       - LLM_TIMEOUT
       - LLM_CONTEXT_DOCUMENTS
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - REDIS_TTL
+      - CHAT_HISTORY_ENABLED
+      - MAX_HISTORY_MESSAGES
+      - HISTORY_CONTEXT_MESSAGES
+      - EMBEDDING_SERVICE_TIMEOUT
       - LOG_LEVEL=INFO
     ports:
       - "8000:8000"
@@ -63,6 +80,8 @@ services:
       - search-data:/data
     depends_on:
       embedding-service:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -148,10 +167,29 @@ services:
     networks:
       - tplexity-network
 
+  redis:
+    image: redis:7-alpine
+    container_name: tplexity-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+    networks:
+      - tplexity-network
+
 volumes:
   search-data:
     driver: local
   collector-sessions:
+    driver: local
+  redis-data:
     driver: local
 
 networks:
