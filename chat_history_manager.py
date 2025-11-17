@@ -224,4 +224,3 @@ async def save_chat_interaction(
     """
     await manager.add_message(thread_id, "user", user_message)
     await manager.add_message(thread_id, "assistant", assistant_response)
-

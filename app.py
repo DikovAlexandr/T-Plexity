@@ -1,20 +1,16 @@
 import asyncio
 import logging
 import sys
-import textwrap
 from typing import Optional
-
 from dotenv import load_dotenv
-
 from config import Config
 from document_processor import DocumentProcessor
 from hybrid_search import HybridSearchEngine
-from llm_client import LLMClient
+from agent_service import AgentService
 from chat_history_manager import ChatHistoryManager
 
 # Load environment variables
 load_dotenv()
-
 
 def setup_logging(log_level: str = Config.LOG_LEVEL) -> None:
     """
@@ -33,78 +29,29 @@ def setup_logging(log_level: str = Config.LOG_LEVEL) -> None:
     )
 
 
-def print_search_results(results: list, query: str) -> None:
-    """
-    Display search results in a formatted output.
-    
-    Args:
-        results: List of search result dictionaries
-        query: The search query that produced these results
-    """
-    print(f"\nSearch Results for: '{query}'")
-    print("=" * 80)
-    
-    if not results:
-        print("No results found.")
-        return
-    
-    for i, result in enumerate(results, 1):
-        print(f"\nResult {i}:")
-        print(f"  Hybrid Score:  {result['hybrid_score']:.3f}")
-        print(f"  Vector Score:  {result['vector_score']:.3f}")
-        print(f"  BM25 Score:    {result['bm25_score']:.3f}")
-        print(f"  Channel:       {result['document'].metadata.get('channel_username', 'N/A')}")
-        print(f"  Date:          {result['document'].metadata.get('date', 'N/A')}")
-        print(f"  URL:           {result['document'].metadata.get('url', 'N/A')}")
-        print(f"  Content Preview:")
-        
-        # Format content with proper wrapping
-        content = result['document'].page_content[:300]
-        wrapped = textwrap.fill(content, width=75, initial_indent='    ', 
-                               subsequent_indent='    ')
-        print(wrapped)
-        
-        if len(result['document'].page_content) > 300:
-            print("    ...")
-        
-        print("-" * 80)
-
-
 async def process_query(
     search_engine: HybridSearchEngine,
-    llm_client: LLMClient,
+    agent_service: AgentService,
     history_manager: ChatHistoryManager,
     query: str,
     thread_id: str,
     logger: logging.Logger
 ) -> str:
     """
-    Process a single query with history context.
+    Process a single query with history context using the agent.
     
     Args:
         search_engine: Initialized hybrid search engine
-        llm_client: Initialized LLM client
+        agent_service: Initialized agent service
         history_manager: Initialized chat history manager
         query: User's question
         thread_id: Conversation thread ID
         logger: Logger instance
         
     Returns:
-        LLM's answer
+        Agent's answer
     """
-    # Perform hybrid search
-    logger.info(f"Performing search for: '{query}'")
-    results = search_engine.search(
-        query=query,
-        k=Config.DEFAULT_K,
-        alpha=Config.DEFAULT_ALPHA
-    )
-    
-    # Display results
-    print_search_results(results, query)
-    
-    # Get top documents for LLM
-    top_documents = results[:Config.TOP_N_FOR_LLM]
+    logger.info(f"Processing query: '{query}'")
     
     # Get chat history
     history = await history_manager.get_history(thread_id)
@@ -113,16 +60,25 @@ async def process_query(
         max_messages=Config.MAX_HISTORY_MESSAGES
     )
     
-    # Generate LLM answer with history context
-    logger.info(f"Generating LLM answer using top {Config.TOP_N_FOR_LLM} documents...")
+    # Prepare context with chat history
+    context = {
+        "user_role": "user",
+        "thread_id": thread_id
+    }
+    
     if history:
         logger.info(f"Using context from {len(history)} previous messages")
+        # Add history to the question context
+        question_with_history = f"""Previous conversation:
+{formatted_history}
+
+Current question: {query}"""
+    else:
+        question_with_history = query
     
-    answer = await llm_client.answer_question(
-        question=query,
-        context_documents=top_documents,
-        chat_history=formatted_history
-    )
+    # Ask the agent (it will decide if it needs to search)
+    logger.info("Asking agent...")
+    answer = await agent_service.ask_async(question_with_history, context)
     
     # Save to history
     await history_manager.add_message(thread_id, "user", query)
@@ -170,9 +126,9 @@ async def main_async(
         logger.info("Initializing hybrid search engine...")
         search_engine = HybridSearchEngine(messages)
         
-        # Initialize LLM client
-        logger.info("Initializing LLM client...")
-        llm_client = LLMClient(Config.LLM_BASE_URL)
+        # Initialize agent service with search engine
+        logger.info("Initializing agent service...")
+        agent_service = AgentService(search_engine)
         
         # Initialize chat history manager
         logger.info("Connecting to Redis for chat history...")
@@ -187,7 +143,7 @@ async def main_async(
             
             answer = await process_query(
                 search_engine=search_engine,
-                llm_client=llm_client,
+                agent_service=agent_service,
                 history_manager=history_manager,
                 query=query,
                 thread_id=thread_id,
@@ -238,4 +194,3 @@ def main(
 
 if __name__ == "__main__":
     main()
-
