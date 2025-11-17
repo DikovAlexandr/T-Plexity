@@ -7,7 +7,26 @@ st.set_page_config(page_title="Инвестиционный аналитик", p
 
 col1s, col2s, col3s = st.columns([1, 0.25, 1])
 with col2s:
-    st.image("C:\\Users\\User\\Desktop\\tplex\\star.png", use_container_width=True)
+    # Convert the image to base64 and apply rounded corners
+    import base64
+
+    def image_to_base64(image_path):
+        with open(image_path, "rb") as img_file:
+            return base64.b64encode(img_file.read()).decode()
+
+    # Convert your star image to base64
+    star_base64 = image_to_base64("C:\\Users\\User\\Desktop\\tplex\\star.png")
+
+    # Display with rounded corners
+    st.markdown(
+        f"""
+        <div style="display: flex; justify-content: center;">
+            <img src="data:image/png;base64,{star_base64}" 
+                 style="border-radius: 20px; width: 100%; max-width: 200px;">
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 # Стили для плашки и карточек
 st.markdown(
@@ -237,4 +256,5 @@ if user_input:
                 st.error(error_msg)
                 st.session_state.messages.append(
                     {"role": "assistant", "content": error_msg}
+
                 )
