@@ -115,15 +115,16 @@ services:
       - SESSION_NAME=collector_session
       - SEARCH_API_URL=http://search-api:8000
       - CHANNELS_CONFIG_PATH=/app/config/channels.yaml
-      - HISTORY_LIMIT=${HISTORY_LIMIT:-1000}
+      - HISTORY_LIMIT=${HISTORY_LIMIT:-300}
       - MIN_MESSAGE_LENGTH=${MIN_MESSAGE_LENGTH:-50}
-      - MAX_MESSAGE_LENGTH=${MAX_MESSAGE_LENGTH:-10000}
+      - MAX_MESSAGE_LENGTH=${MAX_MESSAGE_LENGTH:-1000}
       - SKIP_EMPTY_MESSAGES=false
       - FILTER_MEDIA_ONLY=${FILTER_MEDIA_ONLY:-true}
       - FILTER_ADS=${FILTER_ADS:-true}
       - BATCH_SIZE=50
       - BATCH_TIMEOUT_SECONDS=300
-      - COLLECT_ON_STARTUP=true
+      # - COLLECT_ON_STARTUP=true
+      - COLLECT_ON_STARTUP=false
       - LOG_LEVEL=INFO
     volumes:
       - collector-sessions:/app/sessions

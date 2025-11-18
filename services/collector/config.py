@@ -22,7 +22,7 @@ class CollectorServiceSettings(BaseSettings):
         env="SEARCH_API_URL"
     )
     
-    history_limit: int = Field(default=1000, env="HISTORY_LIMIT")
+    history_limit: int = Field(default=300, env="HISTORY_LIMIT")
     min_message_length: int = Field(default=50, env="MIN_MESSAGE_LENGTH")
     max_message_length: int = Field(default=10000, env="MAX_MESSAGE_LENGTH")
     skip_empty_messages: bool = Field(default=False, env="SKIP_EMPTY_MESSAGES")
@@ -42,7 +42,7 @@ class CollectorServiceSettings(BaseSettings):
     batch_size: int = Field(default=50, env="BATCH_SIZE")
     batch_timeout_seconds: int = Field(default=300, env="BATCH_TIMEOUT_SECONDS")
     
-    collect_on_startup: bool = Field(default=True, env="COLLECT_ON_STARTUP")
+    collect_on_startup: bool = Field(default=False, env="COLLECT_ON_STARTUP")
     
     log_level: str = Field(default="INFO", env="LOG_LEVEL")
     

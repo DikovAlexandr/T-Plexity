@@ -1,3 +1,4 @@
+import json
 import logging
 import time
 from contextvars import ContextVar
@@ -6,6 +7,7 @@ from datetime import datetime
 from typing import Any, AsyncIterator, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
+import yfinance as yf
 from langchain.agents import create_agent
 from langchain_openai import ChatOpenAI
 from langchain.tools import tool
@@ -30,6 +32,7 @@ class AgentSessionState:
     formatted_context: Optional[str] = None
     last_answer: Optional[str] = None
     last_updated: float = field(default_factory=time.time)
+    chart_data_json: Optional[str] = None
 
 
 @dataclass
@@ -121,11 +124,17 @@ class AgentService:
             
             generation_time = (time.time() - start_time) * 1000
             state = self._ensure_state(session_key)
+            chart_json = state.chart_data_json
+            if chart_json and "<chart-data>" not in answer_text:
+                answer_text = f"{answer_text}\n\n<chart-data>{chart_json}</chart-data>"
             state.last_answer = answer_text
             state.last_updated = time.time()
+            state.chart_data_json = None
             
             metadata = self._build_metadata(state)
             metadata["mode"] = "agent"
+            if chart_json:
+                metadata["chart_data"] = chart_json
             
             logger.info(f"[AGENT] Answer generated successfully in {generation_time:.0f}ms, {len(answer_text)} chars, {state.context_documents} docs used")
             logger.info(f"[AGENT] Answer preview: {answer_text[:200]}...")
@@ -186,11 +195,17 @@ class AgentService:
             
             generation_time = (time.time() - start_time) * 1000
             state = self._ensure_state(session_key)
+            chart_json = state.chart_data_json
+            if chart_json and "<chart-data>" not in answer_text:
+                answer_text = f"{answer_text}\n\n<chart-data>{chart_json}</chart-data>"
             state.last_answer = answer_text
             state.last_updated = time.time()
+            state.chart_data_json = None
             
             metadata = self._build_metadata(state)
             metadata["mode"] = "agent"
+            if chart_json:
+                metadata["chart_data"] = chart_json
             
             logger.info(f"[AGENT STREAM] Agent answer generated: {len(answer_text)} chars in {generation_time:.0f}ms")
             logger.info(f"[AGENT STREAM] Answer preview: {answer_text[:200]}...")
@@ -348,7 +363,78 @@ URL для ссылки: {url}
             logger.info(f"[AGENT TOOL] get_current_date called, returning Moscow time: {result}")
             return result
         
-        return [search_knowledge_base, get_current_date]
+        @tool
+        def get_stock_chart(ticker: str, period: str = "1mo") -> str:
+            """Get stock price chart data for visualization.
+            
+            Use this tool when user asks about stock prices, charts, or wants to see
+            price movement for a specific company. The tool returns data that will be
+            automatically visualized as a chart in the response.
+            
+            Args:
+                ticker: Stock symbol (e.g., 'AAPL' for Apple, 'MSFT' for Microsoft, 
+                        'SBER.ME' for Sberbank on MOEX, 'GAZP.ME' for Gazprom)
+                period: Time period - '1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y', '10y', 'max'
+            
+            Returns:
+                JSON string with chart data including dates, prices, volumes, and metadata.
+                The response will be automatically rendered as a chart in the UI.
+            """
+            logger.info(f"[AGENT TOOL] get_stock_chart called with ticker: '{ticker}', period: '{period}'")
+            
+            try:
+                # Get stock data
+                stock = yf.Ticker(ticker)
+                hist = stock.history(period=period)
+                
+                if hist.empty:
+                    logger.warning(f"[AGENT TOOL] No data found for ticker: {ticker}")
+                    return json.dumps({
+                        "error": f"Не удалось найти данные для тикера {ticker}. Проверьте правильность символа.",
+                        "ticker": ticker
+                    })
+                
+                # Get company info
+                info = stock.info
+                company_name = info.get('longName', info.get('shortName', ticker))
+                
+                # Format data for chart
+                chart_data = {
+                    "ticker": ticker,
+                    "company_name": company_name,
+                    "currency": info.get('currency', 'USD'),
+                    "dates": hist.index.strftime("%Y-%m-%d").tolist(),
+                    "prices": [float(x) for x in hist["Close"].tolist()],
+                    "volumes": [int(x) for x in hist["Volume"].tolist()],
+                    "high": [float(x) for x in hist["High"].tolist()],
+                    "low": [float(x) for x in hist["Low"].tolist()],
+                    "open": [float(x) for x in hist["Open"].tolist()],
+                    "current_price": float(hist["Close"].iloc[-1]) if len(hist) > 0 else None,
+                    "price_change": float(hist["Close"].iloc[-1] - hist["Close"].iloc[0]) if len(hist) > 1 else None,
+                    "price_change_pct": float((hist["Close"].iloc[-1] / hist["Close"].iloc[0] - 1) * 100) if len(hist) > 1 else None,
+                }
+                
+                chart_json = json.dumps(chart_data)
+                
+                # Store chart data in session state so it can be attached to the final answer/metadata
+                session_key = session_context.get()
+                state = session_states.get(session_key)
+                if not state:
+                    state = AgentSessionState()
+                    session_states[session_key] = state
+                state.chart_data_json = chart_json
+                
+                logger.info(f"[AGENT TOOL] Successfully fetched data for {ticker}: {len(chart_data['dates'])} data points")
+                return chart_json
+                
+            except Exception as e:
+                logger.error(f"[AGENT TOOL] Error fetching stock data for {ticker}: {e}", exc_info=True)
+                return json.dumps({
+                    "error": f"Ошибка при получении данных для {ticker}: {str(e)}",
+                    "ticker": ticker
+                })
+        
+        return [search_knowledge_base, get_current_date, get_stock_chart]
     
     def _normalize_session(self, session_id: Optional[str]) -> str:
         return session_id or "__anonymous__"

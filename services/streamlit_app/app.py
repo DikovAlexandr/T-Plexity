@@ -4,10 +4,14 @@ import httpx
 import logging
 import uuid
 import json
+import re
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from PIL import Image
 import os
+
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 from services.streamlit_app.config import settings
 
@@ -271,15 +275,202 @@ with col2s:
     except Exception as e:
         logger.warning(f"Could not load star.png: {e}")
 
+def extract_chart_data(response_text: str) -> Optional[Dict[str, Any]]:
+    """
+    Extract stock chart data from agent response.
+    The agent may return JSON data in the response that needs to be parsed.
+    
+    Returns:
+        Dictionary with chart data or None if no chart data found
+    """
+    try:
+        # Strategy 0: Look for explicit <chart-data>JSON</chart-data> block
+        chart_block = re.search(r"<chart-data>(.*?)</chart-data>", response_text, re.DOTALL)
+        if chart_block:
+            block_content = chart_block.group(1).strip()
+            try:
+                data = json.loads(block_content)
+                if isinstance(data, dict) and "ticker" in data and "dates" in data and "prices" in data:
+                    logger.info(f"[CHART] Successfully extracted chart data from <chart-data> block for ticker: {data.get('ticker')}")
+                    return data
+            except json.JSONDecodeError as e:
+                logger.warning(f"[CHART] Failed to parse <chart-data> block: {e}")
+        
+        # Strategy 1: Try to find JSON object with ticker and dates
+        # Look for balanced braces containing ticker and dates
+        brace_count = 0
+        start_idx = -1
+        json_candidates = []
+        
+        for i, char in enumerate(response_text):
+            if char == '{':
+                if brace_count == 0:
+                    start_idx = i
+                brace_count += 1
+            elif char == '}':
+                brace_count -= 1
+                if brace_count == 0 and start_idx != -1:
+                    candidate = response_text[start_idx:i+1]
+                    if '"ticker"' in candidate and '"dates"' in candidate:
+                        json_candidates.append(candidate)
+                    start_idx = -1
+        
+        # Try to parse each candidate
+        for candidate in json_candidates:
+            try:
+                data = json.loads(candidate)
+                if isinstance(data, dict) and "ticker" in data and "dates" in data and "prices" in data:
+                    logger.info(f"Successfully extracted chart data for ticker: {data.get('ticker')}")
+                    return data
+            except json.JSONDecodeError:
+                continue
+        
+        # Strategy 2: Try to parse the entire response as JSON if it looks like JSON
+        text_stripped = response_text.strip()
+        if text_stripped.startswith('{') and text_stripped.endswith('}'):
+            try:
+                data = json.loads(text_stripped)
+                if isinstance(data, dict) and "ticker" in data and "dates" in data and "prices" in data:
+                    logger.info(f"Successfully parsed full response as chart data for ticker: {data.get('ticker')}")
+                    return data
+            except json.JSONDecodeError:
+                pass
+        
+        # Strategy 3: Look for JSON in code blocks or after specific markers
+        # Sometimes agent might wrap JSON in markdown code blocks
+        code_block_pattern = r'```(?:json)?\s*(\{.*?"ticker".*?"dates".*?\})\s*```'
+        matches = re.finditer(code_block_pattern, response_text, re.DOTALL)
+        for match in matches:
+            try:
+                data = json.loads(match.group(1))
+                if isinstance(data, dict) and "ticker" in data and "dates" in data and "prices" in data:
+                    # logger.info(f"Successfully extracted chart data from code block for ticker: {data.get('ticker')}")
+                    return data
+            except json.JSONDecodeError:
+                continue
+        
+        logger.info(f"No chart data found in response: {response_text}")
+        return None
+    except Exception as e:
+        logger.error(f"Error extracting chart data: {e}", exc_info=True)
+        return None
+
+
+def render_stock_chart(chart_data: Dict[str, Any]):
+    """
+    Render an interactive stock chart using Plotly.
+    
+    Args:
+        chart_data: Dictionary with chart data (ticker, dates, prices, volumes, etc.)
+    """
+    try:
+        if "error" in chart_data:
+            st.error(f"Ошибка графика: {chart_data['error']}")
+            return
+        
+        ticker = chart_data.get("ticker", "Unknown")
+        company_name = chart_data.get("company_name", ticker)
+        dates = chart_data.get("dates", [])
+        prices = chart_data.get("prices", [])
+        volumes = chart_data.get("volumes", [])
+        currency = chart_data.get("currency", "USD")
+        current_price = chart_data.get("current_price")
+        price_change = chart_data.get("price_change")
+        price_change_pct = chart_data.get("price_change_pct")
+        
+        if not dates or not prices:
+            st.warning("Недостаточно данных для построения графика")
+            return
+        
+        # Create subplots: price chart on top, volume on bottom
+        fig = make_subplots(
+            rows=2, cols=1,
+            shared_xaxes=True,
+            vertical_spacing=0.1,
+            row_heights=[0.7, 0.3],
+            subplot_titles=(f"{company_name} ({ticker})", "Объем торгов")
+        )
+        
+        # Add price line
+        fig.add_trace(
+            go.Scatter(
+                x=dates,
+                y=prices,
+                mode='lines',
+                name='Цена закрытия',
+                line=dict(color='#667eea', width=2),
+                hovertemplate='<b>%{x}</b><br>Цена: %{y:.2f} ' + currency + '<extra></extra>'
+            ),
+            row=1, col=1
+        )
+        
+        # Add volume bars
+        colors = ['#10b981' if prices[i] >= prices[i-1] else '#ef4444' 
+                 for i in range(1, len(prices))]
+        colors.insert(0, '#10b981')  # First bar
+        
+        fig.add_trace(
+            go.Bar(
+                x=dates,
+                y=volumes,
+                name='Объем',
+                marker_color=colors,
+                hovertemplate='<b>%{x}</b><br>Объем: %{y:,}<extra></extra>'
+            ),
+            row=2, col=1
+        )
+        
+        # Update layout
+        fig.update_layout(
+            height=600,
+            showlegend=False,
+            hovermode='x unified',
+            template='plotly_white',
+            margin=dict(l=50, r=50, t=50, b=50),
+        )
+        
+        # Update axes
+        fig.update_xaxes(title_text="Дата", row=2, col=1)
+        fig.update_yaxes(title_text=f"Цена ({currency})", row=1, col=1)
+        fig.update_yaxes(title_text="Объем", row=2, col=1)
+        
+        # Display chart
+        st.plotly_chart(fig, use_container_width=True)
+        
+        # Display current price and change if available
+        if current_price is not None:
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                st.metric("Текущая цена", f"{current_price:.2f} {currency}")
+                if price_change is not None and price_change_pct is not None:
+                    with col2:
+                        st.metric("Изменение", f"{price_change:+.2f} {currency}", 
+                            f"{price_change_pct:+.2f}%"
+                        )
+        
+    except Exception as e:
+        logger.error(f"Error rendering stock chart: {e}", exc_info=True)
+        st.error(f"Ошибка при отображении графика: {str(e)}")
+
+
 def html_to_markdown(html_text: str) -> str:
     """
     Convert HTML to Markdown for better Streamlit rendering.
     Handles common HTML tags used in LLM responses.
+    Also removes chart data JSON from the text before conversion.
     """
-    import re
+    # First, try to extract and remove chart data JSON
+    # This prevents JSON from appearing in the markdown text
+    text = html_text
+    
+    # Remove explicit chart data block if present
+    text = re.sub(r'<chart-data>.*?</chart-data>', '', text, flags=re.DOTALL)
+    
+    # Remove JSON-like structures that might be chart data
+    text = re.sub(r'\{[^{}]*"ticker"[^{}]*"dates"[^{}]*\}', '', text, flags=re.DOTALL)
     
     # Replace <b> and <strong> with **
-    text = re.sub(r'<b>(.*?)</b>', r'**\1**', html_text, flags=re.DOTALL)
+    text = re.sub(r'<b>(.*?)</b>', r'**\1**', text, flags=re.DOTALL)
     text = re.sub(r'<strong>(.*?)</strong>', r'**\1**', text, flags=re.DOTALL)
     
     # Replace <i> and <em> with *
@@ -468,9 +659,16 @@ for idx, message in enumerate(st.session_state.messages):
             avatar = Image.open(get_image_path('bot_icon.png'))
     except:
         avatar = None
+
+    is_chart = isinstance(message.get("content"), dict) and message.get("type") == "chart"
     
     with st.chat_message(role, avatar=avatar):
-        st.markdown(message["content"], unsafe_allow_html=True)
+        if is_chart:
+            # Если это график, рендерим его
+            render_stock_chart(message["content"])
+        else:
+            # Если это текст, выводим его
+            st.markdown(message["content"], unsafe_allow_html=True)
 
 # Examples of popular questions
 popular_questions = [
@@ -545,13 +743,28 @@ if st.session_state.clicked_question:
             
             # Final update
             if full_response:
+                # Extract chart data if present
+                chart_data = extract_chart_data(full_response)
+                
+                # Display text response (without chart JSON)
                 final_markdown = html_to_markdown(full_response)
                 message_placeholder.markdown(final_markdown)
                 
+                # Display chart if data was found
+                if chart_data:
+                    st.markdown("---")
+                    st.markdown("### 📈 График акций")
+                    render_stock_chart(chart_data)
+                
                 # Add to history
                 st.session_state.messages.append(
-                    {"role": "assistant", "content": full_response}
+                    {"role": "assistant", "content": final_markdown}
                 )
+
+                if chart_data:
+                    st.session_state.messages.append(
+                        {"role": "assistant", "content": chart_data, "type": "chart"} # Добавляем словарь с графиком
+                    )
                 
                 # Generate related questions asynchronously after answer is complete
                 logger.info("Starting related questions generation...")
@@ -627,13 +840,28 @@ if user_input:
             
             # Final update
             if full_response:
+                # Extract chart data if present
+                chart_data = extract_chart_data(full_response)
+                
+                # Display text response (without chart JSON)
                 final_markdown = html_to_markdown(full_response)
                 message_placeholder.markdown(final_markdown)
                 
+                # Display chart if data was found
+                if chart_data:
+                    st.markdown("---")
+                    st.markdown("### 📈 График акций")
+                    render_stock_chart(chart_data)
+                
                 # Add to history
                 st.session_state.messages.append(
-                    {"role": "assistant", "content": full_response}
+                    {"role": "assistant", "content": final_markdown}
                 )
+
+                if chart_data:
+                    st.session_state.messages.append(
+                        {"role": "assistant", "content": chart_data, "type": "chart"} # Добавляем словарь с графиком
+                    )
                 
                 # Generate related questions asynchronously after answer is complete
                 logger.info("Starting related questions generation...")
@@ -667,70 +895,123 @@ if user_input:
             )
 
 # Rating for the last generated answer (before related questions)
+# if len(st.session_state.messages) > 0:
+#     last_msg_idx = len(st.session_state.messages) - 1
+#     last_msg = st.session_state.messages[last_msg_idx]
+    
+#     # Show rating for the last assistant message if not yet rated
+#     if last_msg["role"] == "assistant" and last_msg_idx not in st.session_state.message_ratings:
+#         # Initialize rating in session state if not exists
+#         rating_key = f"temp_rating_{last_msg_idx}"
+#         prev_rating_key = f"prev_rating_{last_msg_idx}"
+#         submitted_key = f"rating_submitted_{last_msg_idx}"
+        
+#         if rating_key not in st.session_state:
+#             st.session_state[rating_key] = 0  # Start with 0 (no selection)
+#         if prev_rating_key not in st.session_state:
+#             st.session_state[prev_rating_key] = 0
+#         if submitted_key not in st.session_state:
+#             st.session_state[submitted_key] = False
+        
+#         # Only show stars if not yet submitted
+#         if not st.session_state[submitted_key]:
+#             # Beautiful interactive star rating
+#             col1, col2, col3 = st.columns([1, 2, 1])
+#             with col2:
+#                 rating = st_star_rating(
+#                     label="answer_rating",
+#                     max_value=5,
+#                     default_value=st.session_state.get(rating_key, 0),
+#                     key=f"star_rating_{last_msg_idx}"
+#                 )
+                
+#                 # Auto-submit when rating changes and is > 0
+#                 if rating > 0 and rating != st.session_state.get(prev_rating_key, 0):
+#                     st.session_state[prev_rating_key] = rating
+#                     st.session_state[submitted_key] = True  # Mark as submitted to hide stars immediately
+                    
+#                     # Find corresponding question
+#                     question = ""
+#                     if last_msg_idx > 0 and st.session_state.messages[last_msg_idx-1]["role"] == "user":
+#                         question = st.session_state.messages[last_msg_idx-1]["content"]
+                    
+#                     # Send feedback to API automatically
+#                     try:
+#                         with httpx.Client(timeout=10.0) as client:
+#                             response = client.post(
+#                                 f"{settings.search_api_url}/feedback",
+#                                 json={
+#                                     "question": question,
+#                                     "answer": last_msg["content"],
+#                                     "rating": rating,
+#                                     "session_id": st.session_state.session_id
+#                                 }
+#                             )
+#                             if response.status_code == 200:
+#                                 st.session_state.message_ratings[last_msg_idx] = rating
+#                                 st.balloons()
+#                                 st.rerun()  # This will hide the stars because condition will be False
+#                             else:
+#                                 # Reset on API error
+#                                 st.session_state[submitted_key] = False
+#                                 st.error("Не удалось отправить оценку")
+#                     except Exception as e:
+#                         logger.error(f"Failed to submit rating: {e}")
+#                         st.session_state[submitted_key] = False  # Reset on error
+#                         st.error("Не удалось отправить оценку")
+
 if len(st.session_state.messages) > 0:
     last_msg_idx = len(st.session_state.messages) - 1
-    last_msg = st.session_state.messages[last_msg_idx]
     
-    # Show rating for the last assistant message if not yet rated
-    if last_msg["role"] == "assistant" and last_msg_idx not in st.session_state.message_ratings:
-        # Initialize rating in session state if not exists
-        rating_key = f"temp_rating_{last_msg_idx}"
-        prev_rating_key = f"prev_rating_{last_msg_idx}"
-        submitted_key = f"rating_submitted_{last_msg_idx}"
-        
-        if rating_key not in st.session_state:
-            st.session_state[rating_key] = 0  # Start with 0 (no selection)
-        if prev_rating_key not in st.session_state:
-            st.session_state[prev_rating_key] = 0
-        if submitted_key not in st.session_state:
-            st.session_state[submitted_key] = False
-        
-        # Only show stars if not yet submitted
-        if not st.session_state[submitted_key]:
-            # Beautiful interactive star rating
-            col1, col2, col3 = st.columns([1, 2, 1])
-            with col2:
-                rating = st_star_rating(
-                    label="answer_rating",
-                    max_value=5,
-                    default_value=st.session_state.get(rating_key, 0),
-                    key=f"star_rating_{last_msg_idx}"
-                )
+    # Ищем последнее текстовое сообщение от ассистента
+    # Это важно, т.к. последним элементом может быть график
+    last_text_message_idx = -1
+    for i in range(len(st.session_state.messages) - 1, -1, -1):
+        if st.session_state.messages[i]["role"] == "assistant" and isinstance(st.session_state.messages[i]["content"], str):
+            last_text_message_idx = i
+            break
+
+    if last_text_message_idx != -1 and last_text_message_idx not in st.session_state.message_ratings:
+        last_msg = st.session_state.messages[last_text_message_idx]
+
+        # Размещаем звезды по центру
+        col1, col2, col3 = st.columns([1, 2, 1])
+        with col2:
+            rating = st_star_rating(
+                label="answer_rating",
+                max_value=5,
+                default_value=0,
+                key=f"star_rating_{last_text_message_idx}"
+            )
+            
+            # Если пользователь выбрал оценку
+            if rating > 0:
+                # Находим соответствующий вопрос
+                question = ""
+                if last_text_message_idx > 0 and st.session_state.messages[last_text_message_idx-1]["role"] == "user":
+                    question = st.session_state.messages[last_text_message_idx-1]["content"]
                 
-                # Auto-submit when rating changes and is > 0
-                if rating > 0 and rating != st.session_state.get(prev_rating_key, 0):
-                    st.session_state[prev_rating_key] = rating
-                    st.session_state[submitted_key] = True  # Mark as submitted to hide stars immediately
-                    
-                    # Find corresponding question
-                    question = ""
-                    if last_msg_idx > 0 and st.session_state.messages[last_msg_idx-1]["role"] == "user":
-                        question = st.session_state.messages[last_msg_idx-1]["content"]
-                    
-                    # Send feedback to API automatically
-                    try:
-                        with httpx.Client(timeout=10.0) as client:
-                            response = client.post(
-                                f"{settings.search_api_url}/feedback",
-                                json={
-                                    "question": question,
-                                    "answer": last_msg["content"],
-                                    "rating": rating,
-                                    "session_id": st.session_state.session_id
-                                }
-                            )
-                            if response.status_code == 200:
-                                st.session_state.message_ratings[last_msg_idx] = rating
-                                st.balloons()
-                                st.rerun()  # This will hide the stars because condition will be False
-                            else:
-                                # Reset on API error
-                                st.session_state[submitted_key] = False
-                                st.error("Не удалось отправить оценку")
-                    except Exception as e:
-                        logger.error(f"Failed to submit rating: {e}")
-                        st.session_state[submitted_key] = False  # Reset on error
-                        st.error("Не удалось отправить оценку")
+                # Отправляем оценку на сервер
+                try:
+                    with httpx.Client(timeout=10.0) as client:
+                        response = client.post(
+                            f"{settings.search_api_url}/feedback",
+                            json={
+                                "question": question,
+                                "answer": last_msg["content"],
+                                "rating": rating,
+                                "session_id": st.session_state.session_id
+                            }
+                        )
+                        if response.status_code == 200:
+                            st.session_state.message_ratings[last_text_message_idx] = rating
+                            st.balloons()
+                            st.rerun()
+                        else:
+                            st.error("Не удалось отправить оценку. Попробуйте еще раз.")
+                except Exception as e:
+                    logger.error(f"Failed to submit rating: {e}")
+                    st.error("Ошибка при отправке оценки.")
 
 # Display related questions if available
 if st.session_state.last_related_questions and len(st.session_state.last_related_questions) > 0:
