@@ -9,6 +9,7 @@ faiss-cpu
 langchain==1.0.5
 langchain-core==1.0.4
 langchain-community==0.4.1
+langchain-openai
 numpy==2.3.4
 a2a-sdk
 openai

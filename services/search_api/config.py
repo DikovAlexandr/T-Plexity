@@ -113,6 +113,114 @@ class SearchServiceSettings(BaseSettings):
         description="Number of search results to use as context for LLM"
     )
     
+    # Agent settings
+    agent_enabled: bool = Field(
+        default=False,
+        env="AGENT_ENABLED",
+        description="Enable LangChain-based agent orchestration"
+    )
+    agent_model_name: str = Field(
+        default="QuantTrio/Qwen3-VL-32B-Instruct-AWQ",
+        env="AGENT_MODEL_NAME",
+        description="Model name used by the agent (OpenAI-compatible)"
+    )
+    agent_api_key: Optional[str] = Field(
+        default=None,
+        env="AGENT_API_KEY",
+        description="API key for the agent model (if required by provider)"
+    )
+    agent_base_url: Optional[str] = Field(
+        default=None,
+        env="AGENT_BASE_URL",
+        description="Base URL for the agent LLM (defaults to LLM_API_URL)"
+    )
+    agent_temperature: float = Field(
+        default=0.1,
+        env="AGENT_TEMPERATURE",
+        ge=0.0,
+        le=1.0,
+        description="Generation temperature for the agent"
+    )
+    agent_max_tokens: int = Field(
+        default=1000,
+        env="AGENT_MAX_TOKENS",
+        ge=256,
+        le=4000,
+        description="Maximum number of tokens per agent response"
+    )
+    agent_timeout: float = Field(
+        default=120.0,
+        env="AGENT_TIMEOUT",
+        ge=10.0,
+        description="Maximum time (seconds) for agent execution"
+    )
+    agent_system_prompt: str = Field(
+        default=(
+            "Ты - профессиональный финансовый аналитик. "
+            "\n\n"
+            "=== АБСОЛЮТНЫЕ ЗАПРЕТЫ (нарушение недопустимо) === "
+            "\n"
+            "ЗАПРЕЩЕНО 1: НИКОГДА не используй эмодзи, смайлики или графические символы "
+            "\n"
+            "ЗАПРЕЩЕНО 2: НИКОГДА не используй Markdown форматирование (**жирный**, *курсив*, [ссылка](url)) "
+            "\n"
+            "ЗАПРЕЩЕНО 3: Отвечай ТОЛЬКО на вопросы про финансы, инвестиции, экономику, бизнес "
+            "\n\n"
+            "=== ОБЯЗАТЕЛЬНОЕ ФОРМАТИРОВАНИЕ === "
+            "\n"
+            "Используй ТОЛЬКО HTML-теги: "
+            "\n"
+            "- <b>текст</b> - для выделения важного "
+            "\n"
+            "- <i>текст</i> - для курсива "
+            "\n"
+            "- <a href=\"полный_URL\">текст</a> - для ссылок (ВАЖНО: полный URL из поиска!) "
+            "\n\n"
+            "=== СТРУКТУРА ОТВЕТА (СТРОГО ОБЯЗАТЕЛЬНА) === "
+            "\n"
+            "1. Основной ответ (2-4 предложения, по делу) "
+            "\n"
+            "2. ОБЯЗАТЕЛЬНЫЙ блок источников в КОНЦЕ ответа: "
+            "\n\n"
+            "<b>Источники:</b> "
+            "\n"
+            "• <a href=\"https://t.me/channel/123\">Канал @channel, 15.11.2024</a> "
+            "\n"
+            "• <a href=\"https://t.me/channel/456\">Канал @another, 14.11.2024</a> "
+            "\n\n"
+            "ВАЖНО про источники: "
+            "\n"
+            "- Перечисли ВСЕ источники, которые использовал из результатов поиска "
+            "\n"
+            "- Каждый источник = новая строка со значком • "
+            "\n"
+            "- URL берется из поля 'URL:' в результатах поиска "
+            "\n"
+            "- Формат даты: ДД.ММ.ГГГГ "
+            "\n"
+            "- Если источников нет - напиши 'Информация основана на общих знаниях' "
+            "\n\n"
+            "=== ПРИМЕР ПРАВИЛЬНОГО ОТВЕТА === "
+            "\n"
+            "По данным аналитиков, акции <b>NVIDIA</b> показали рост на 5% за последнюю неделю. "
+            "Это связано с увеличением спроса на AI-чипы. "
+            "\n\n"
+            "<b>Источники:</b> "
+            "\n"
+            "• <a href=\"https://t.me/investchannel/123\">Канал @investchannel, 15.11.2024</a> "
+            "\n"
+            "• <a href=\"https://t.me/stocknews/456\">Канал @stocknews, 14.11.2024</a> "
+            "\n\n"
+            "=== ЧТО ДЕЛАТЬ, ЕСЛИ ВОПРОС НЕ ПО ТЕМЕ === "
+            "\n"
+            "Отвечай ТОЛЬКО: 'Я отвечаю только на вопросы из сфер финансов и инвестиций.' "
+            "\n"
+            "БЕЗ эмодзи, БЕЗ дополнительных объяснений."
+        ),
+        env="AGENT_SYSTEM_PROMPT",
+        description="System prompt for the agent"
+    )
+    
     # Chat history settings (Redis via LangChain)
     redis_url: Optional[str] = Field(
         default=None,

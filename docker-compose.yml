@@ -11,7 +11,7 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              count: 1
+              count: all  # Allow access to all GPUs for auto-selection
               capabilities: [gpu]
         limits:
           cpus: '4.0'
@@ -25,6 +25,7 @@ services:
       - LOCAL_MODEL_NAME=${LOCAL_MODEL_NAME:-ai-forever/FRIDA}
       - BATCH_SIZE=${EMBEDDING_BATCH_SIZE:-64}
       - LOG_LEVEL=INFO
+      # - CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-}
       - CUDA_VISIBLE_DEVICES=0
     ports:
       - "8001:8001"
@@ -50,8 +51,8 @@ services:
       - PORT=8000
       - EMBEDDING_SERVICE_URL=http://embedding-service:8001
       - STORAGE_PATH=/data/vector_store
-      - BM25_WEIGHT=0.6
-      - VECTOR_WEIGHT=0.4
+      - BM25_WEIGHT=0.3
+      - VECTOR_WEIGHT=0.7
       - ENABLE_VECTOR_SEARCH=${ENABLE_VECTOR_SEARCH:-true}
       - MAX_SEARCH_RESULTS=50
       - CLEANUP_ENABLED=${CLEANUP_ENABLED:-false}
@@ -67,6 +68,14 @@ services:
       - LLM_MODEL_NAME
       - LLM_TIMEOUT
       - LLM_CONTEXT_DOCUMENTS
+      - AGENT_ENABLED=${AGENT_ENABLED:-false}
+      - AGENT_MODEL_NAME=${AGENT_MODEL_NAME:-QuantTrio/Qwen3-VL-32B-Instruct-AWQ}
+      - AGENT_API_KEY=${AGENT_API_KEY:-}
+      - AGENT_BASE_URL=${AGENT_BASE_URL:-}
+      - AGENT_TEMPERATURE=${AGENT_TEMPERATURE:-0.1}
+      - AGENT_MAX_TOKENS=${AGENT_MAX_TOKENS:-1000}
+      - AGENT_TIMEOUT=${AGENT_TIMEOUT:-120}
+      - AGENT_SYSTEM_PROMPT=${AGENT_SYSTEM_PROMPT:-}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
       - REDIS_TTL
       - CHAT_HISTORY_ENABLED
@@ -78,6 +87,7 @@ services:
       - "8000:8000"
     volumes:
       - search-data:/data
+      - search-logs:/data/logs
     depends_on:
       embedding-service:
         condition: service_healthy
@@ -105,7 +115,7 @@ services:
       - SESSION_NAME=collector_session
       - SEARCH_API_URL=http://search-api:8000
       - CHANNELS_CONFIG_PATH=/app/config/channels.yaml
-      - HISTORY_LIMIT=${HISTORY_LIMIT:-200}
+      - HISTORY_LIMIT=${HISTORY_LIMIT:-1000}
       - MIN_MESSAGE_LENGTH=${MIN_MESSAGE_LENGTH:-50}
       - MAX_MESSAGE_LENGTH=${MAX_MESSAGE_LENGTH:-10000}
       - SKIP_EMPTY_MESSAGES=false
@@ -159,7 +169,7 @@ services:
       - ENABLE_LLM_ANSWERS=${ENABLE_LLM_ANSWERS:-false}
       - LOG_LEVEL=INFO
     ports:
-      - "8501:8501"
+      - "8002:8002"
     depends_on:
       search-api:
         condition: service_healthy
@@ -186,6 +196,8 @@ services:
 
 volumes:
   search-data:
+    driver: local
+  search-logs:
     driver: local
   collector-sessions:
     driver: local

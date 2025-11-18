@@ -1,7 +1,9 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import httpx
 import logging
 import uuid
+import json
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from PIL import Image
@@ -21,6 +23,71 @@ logger = logging.getLogger(__name__)
 def get_image_path(filename: str) -> str:
     """Get absolute path to image file"""
     return os.path.join(os.path.dirname(__file__), filename)
+
+
+def st_star_rating(label: str, max_value: int = 5, default_value: int = 0, key=None):
+    """
+    Beautiful interactive star rating component with HTML/CSS.
+    Returns the selected rating (1-5) or default_value if not selected.
+    """
+    if key is None:
+        key = f"star_rating_{label.replace(' ', '_')}"
+    
+    css_code = """
+    <style>
+        .star-rating {
+            display: flex;
+            flex-direction: row-reverse;
+            justify-content: center;
+            font-size: 2.5em;
+            unicode-bidi: bidi-override;
+            color: #ddd;
+            position: relative;
+            cursor: pointer;
+            padding: 10px 0;
+            margin: 0;
+        }
+        .star-rating input {
+            display: none;
+        }
+        .star-rating label {
+            transition: color 0.2s ease-in-out, transform 0.2s ease;
+            padding: 0 5px;
+        }
+        .star-rating label:hover,
+        .star-rating label:hover ~ label,
+        .star-rating input:checked ~ label {
+            color: #ffc107;
+        }
+        .star-rating label:hover {
+            transform: scale(1.2);
+        }
+    </style>
+    """
+    
+    stars_html = "".join(
+        f"""
+        <input type="radio" id="{key}_star{i}" name="{key}_rating" value="{i}" 
+               {'checked' if i == default_value else ''}
+               onclick="Streamlit.setComponentValue(this.value)">
+        <label for="{key}_star{i}" title="{i} звезд">★</label>
+        """
+        for i in range(max_value, 0, -1)
+    )
+    
+    html_code = f"""
+    {css_code}
+    <div class="star-rating">{stars_html}</div>
+    """
+    
+    selected_value_from_js = components.html(html_code, height=80)
+    
+    try:
+        final_value = int(selected_value_from_js) if selected_value_from_js else default_value
+    except (ValueError, TypeError):
+        final_value = default_value
+    
+    return final_value
 
 
 def answer_question(question: str, session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -45,11 +112,137 @@ def answer_question(question: str, session_id: Optional[str] = None) -> Optional
         return None
 
 
+def show_thinking_animation_html(status_text: str = "Подготавливаю запрос") -> str:
+    """Generate HTML with CSS-animated thinking dots and status text"""
+    return f"""
+    <div style="font-size: 1.2rem; color: #666; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+        <div style="margin-bottom: 8px;">
+            Думаю<span class="dots"><span>.</span><span>.</span><span>.</span></span>
+        </div>
+        <div style="font-size: 0.95rem; color: #999; font-style: italic;">
+            {status_text}
+        </div>
+    </div>
+    <style>
+        .dots {{
+            display: inline-block;
+        }}
+        .dots span {{
+            animation: blink 1.4s infinite;
+            animation-fill-mode: both;
+        }}
+        .dots span:nth-child(2) {{
+            animation-delay: 0.2s;
+        }}
+        .dots span:nth-child(3) {{
+            animation-delay: 0.4s;
+        }}
+        @keyframes blink {{
+            0%, 20% {{
+                opacity: 0;
+            }}
+            40% {{
+                opacity: 1;
+            }}
+            100% {{
+                opacity: 0;
+            }}
+        }}
+    </style>
+    """
+
+
+def answer_question_stream(question: str, session_id: Optional[str] = None, placeholder=None):
+    """Stream answer using LLM with optional session_id for chat history
+    
+    Yields only text chunks as strings.
+    If placeholder is provided, shows thinking animation before first chunk.
+    """
+    try:
+        json_data = {
+            "question": question.strip(),
+            "k": settings.max_results
+        }
+        if session_id:
+            json_data["session_id"] = session_id
+        
+        # Show initial thinking animation with CSS
+        if placeholder:
+            placeholder.markdown(show_thinking_animation_html("Ищу информацию в базе знаний"), unsafe_allow_html=True)
+        
+        with httpx.Client(timeout=300.0) as client:
+            with client.stream(
+                "POST",
+                f"{settings.search_api_url}/answer/stream",
+                json=json_data,
+                headers={"Accept": "text/event-stream"}
+            ) as response:
+                response.raise_for_status()
+                
+                # Read streaming response line by line
+                first_chunk_received = False
+                for line in response.iter_lines():
+                    if not line:
+                        continue
+                    if line.startswith("data: "):
+                        try:
+                            data = json.loads(line[6:])  # Remove "data: " prefix
+                            event_type = data.get("type")
+                            
+                            if event_type == "search_complete":
+                                # Update status to show we're generating answer
+                                if placeholder and not first_chunk_received:
+                                    docs_count = data.get("context_documents", 0)
+                                    placeholder.markdown(
+                                        show_thinking_animation_html(f"Анализирую {docs_count} документов и формулирую ответ"),
+                                        unsafe_allow_html=True
+                                    )
+                            elif event_type == "chunk":
+                                chunk = data.get("content", "")
+                                if chunk:
+                                    first_chunk_received = True
+                                    yield chunk
+                            elif event_type == "error":
+                                error_msg = data.get("message", "Произошла ошибка")
+                                yield f"\n\n{error_msg}"
+                                return
+                        except json.JSONDecodeError:
+                            continue
+    except Exception as e:
+        logger.error(f"Streaming error: {e}", exc_info=True)
+        yield f"\n\nОшибка подключения к серверу: {str(e)}"
+
+
+def generate_related_questions(question: str, answer: str) -> List[str]:
+    """
+    Generate related questions asynchronously by calling the dedicated API endpoint.
+    Returns list of related questions or empty list on error.
+    """
+    try:
+        with httpx.Client(timeout=60.0) as client:
+            response = client.post(
+                f"{settings.search_api_url}/generate_related_questions",
+                json={
+                    "question": question,
+                    "answer": answer,
+                    "num_questions": 3
+                }
+            )
+            response.raise_for_status()
+            data = response.json()
+            questions = data.get("questions", [])
+            logger.info(f"Generated {len(questions)} related questions")
+            return questions
+    except Exception as e:
+        logger.error(f"Error generating related questions: {e}", exc_info=True)
+        return []
+
 # Page configuration
 st.set_page_config(
     page_title="Инвестиционный аналитик",
     page_icon="📈",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
 # Upper banner - star logo
@@ -58,7 +251,23 @@ with col2s:
     try:
         star_path = get_image_path("star.png")
         if os.path.exists(star_path):
-            st.image(star_path, use_column_width=True)
+            # st.image(star_path, use_column_width=True)
+            import base64
+
+            def image_to_base64(image_path):
+                with open(image_path, "rb") as img_file:
+                    return base64.b64encode(img_file.read()).decode()
+
+            star_base64 = image_to_base64(star_path)
+            st.markdown(
+                f"""
+                <div style="display: flex; justify-content: center;">
+                    <img src="data:image/png;base64,{star_base64}" 
+                        style="border-radius: 20px; width: 100%; max-width: 200px;">
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
     except Exception as e:
         logger.warning(f"Could not load star.png: {e}")
 
@@ -98,10 +307,6 @@ def html_to_markdown(html_text: str) -> str:
 st.markdown(
     """
 <style>
-/* Скрываем боковую панель */
-section[data-testid="stSidebar"] {
-    display: none !important;
-}
 
 /* Увеличиваем размер текста в чате */
 [data-testid="stChatMessageContent"] {
@@ -248,9 +453,13 @@ if "messages" not in st.session_state:
     st.session_state.messages = []
 if "clicked_question" not in st.session_state:
     st.session_state.clicked_question = None
+if "last_related_questions" not in st.session_state:
+    st.session_state.last_related_questions = []
+if "message_ratings" not in st.session_state:
+    st.session_state.message_ratings = {}  # Store ratings by message index
 
 # Show chat history
-for message in st.session_state.messages:
+for idx, message in enumerate(st.session_state.messages):
     role = message["role"]
     try:
         if role == "user":
@@ -307,40 +516,61 @@ if st.session_state.clicked_question:
         bot_avatar = None
         
     with st.chat_message("assistant", avatar=bot_avatar):
-        with st.spinner("Генерирую ответ..."):
-            answer_data = answer_question(question, session_id=st.session_state.session_id)
+        message_placeholder = st.empty()
+        full_response = ""
+        
+        try:
+            # Stream the answer with controlled updates
+            chunk_buffer = ""
+            first_chunk = True
             
-            if answer_data:
-                answer = answer_data.get('answer', '')
-                context_docs = answer_data.get('context_documents', 0)
-                search_time = answer_data.get('search_time_ms', 0)
-                gen_time = answer_data.get('generation_time_ms', 0)
+            for chunk in answer_question_stream(question, session_id=st.session_state.session_id, placeholder=message_placeholder if first_chunk else None):
+                # Stop animation on first real chunk
+                if first_chunk and chunk:
+                    first_chunk = False
                 
-                if answer:
-                    # Convert time to seconds
-                    search_sec = search_time / 1000
-                    gen_sec = gen_time / 1000
-                    
-                    markdown_answer = html_to_markdown(answer)
-                    st.markdown(markdown_answer)
-                    st.caption(f"Использовано документов: {context_docs} | Поиск: {search_sec:.2f}с, Генерация: {gen_sec:.2f}с")
-                    
-                    # Add to history
-                    st.session_state.messages.append(
-                        {"role": "assistant", "content": answer}
-                    )
-                else:
-                    error_msg = "Не удалось сгенерировать ответ. Попробуйте позже."
-                    st.error(error_msg)
-                    st.session_state.messages.append(
-                        {"role": "assistant", "content": error_msg}
-                    )
+                chunk_buffer += chunk
+                
+                # Update UI every few words to avoid SessionInfo errors
+                if len(chunk_buffer) > 100:  # Update every ~100 characters
+                    full_response += chunk_buffer
+                    chunk_buffer = ""
+                    # Convert HTML to markdown for display
+                    markdown_response = html_to_markdown(full_response)
+                    message_placeholder.markdown(markdown_response)
+            
+            # Add remaining buffer
+            if chunk_buffer:
+                full_response += chunk_buffer
+            
+            # Final update
+            if full_response:
+                final_markdown = html_to_markdown(full_response)
+                message_placeholder.markdown(final_markdown)
+                
+                # Add to history
+                st.session_state.messages.append(
+                    {"role": "assistant", "content": full_response}
+                )
+                
+                # Generate related questions asynchronously after answer is complete
+                logger.info("Starting related questions generation...")
+                related_questions = generate_related_questions(question, full_response)
+                st.session_state.last_related_questions = related_questions
+                logger.info(f"Stored {len(related_questions)} related questions in session state")
             else:
-                error_msg = "Не удалось подключиться к серверу."
-                st.error(error_msg)
+                error_msg = "Не удалось сгенерировать ответ. Попробуйте позже."
+                message_placeholder.error(error_msg)
                 st.session_state.messages.append(
                     {"role": "assistant", "content": error_msg}
                 )
+                st.session_state.last_related_questions = []
+        except Exception as e:
+            error_msg = f"Ошибка при генерации ответа: {str(e)}"
+            message_placeholder.error(error_msg)
+            st.session_state.messages.append(
+                {"role": "assistant", "content": error_msg}
+            )
 
     # Reset clicked question
     st.session_state.clicked_question = None
@@ -368,44 +598,155 @@ if user_input:
         bot_avatar = None
         
     with st.chat_message("assistant", avatar=bot_avatar):
-        with st.spinner("Генерирую ответ..."):
-            answer_data = answer_question(user_input, session_id=st.session_state.session_id)
+        message_placeholder = st.empty()
+        full_response = ""
+        
+        try:
+            # Stream the answer with controlled updates
+            chunk_buffer = ""
+            first_chunk = True
             
-            if answer_data:
-                answer = answer_data.get('answer', '')
-                context_docs = answer_data.get('context_documents', 0)
-                search_time = answer_data.get('search_time_ms', 0)
-                gen_time = answer_data.get('generation_time_ms', 0)
+            for chunk in answer_question_stream(user_input, session_id=st.session_state.session_id, placeholder=message_placeholder if first_chunk else None):
+                # Stop animation on first real chunk
+                if first_chunk and chunk:
+                    first_chunk = False
                 
-                if answer:
-                    # Convert time to seconds
-                    search_sec = search_time / 1000
-                    gen_sec = gen_time / 1000
-                    
-                    markdown_answer = html_to_markdown(answer)
-                    st.markdown(markdown_answer)
-                    st.caption(f"Использовано документов: {context_docs} | Поиск: {search_sec:.2f}с, Генерация: {gen_sec:.2f}с")
-                    
-                    # Add to history
-                    st.session_state.messages.append(
-                        {"role": "assistant", "content": answer}
-                    )
-                else:
-                    error_msg = "Не удалось сгенерировать ответ. Попробуйте позже."
-                    st.error(error_msg)
-                    st.session_state.messages.append(
-                        {"role": "assistant", "content": error_msg}
-                    )
+                chunk_buffer += chunk
+                
+                # Update UI every few words to avoid SessionInfo errors
+                if len(chunk_buffer) > 100:  # Update every ~100 characters
+                    full_response += chunk_buffer
+                    chunk_buffer = ""
+                    # Convert HTML to markdown for display
+                    markdown_response = html_to_markdown(full_response)
+                    message_placeholder.markdown(markdown_response)
+            
+            # Add remaining buffer
+            if chunk_buffer:
+                full_response += chunk_buffer
+            
+            # Final update
+            if full_response:
+                final_markdown = html_to_markdown(full_response)
+                message_placeholder.markdown(final_markdown)
+                
+                # Add to history
+                st.session_state.messages.append(
+                    {"role": "assistant", "content": full_response}
+                )
+                
+                # Generate related questions asynchronously after answer is complete
+                logger.info("Starting related questions generation...")
+                related_questions = generate_related_questions(user_input, full_response)
+                st.session_state.last_related_questions = related_questions
+                logger.info(f"Stored {len(related_questions)} related questions in session state")
             else:
-                error_msg = "Не удалось подключиться к серверу."
-                st.error(error_msg)
+                error_msg = "Не удалось сгенерировать ответ. Попробуйте позже."
+                message_placeholder.error(error_msg)
                 st.session_state.messages.append(
                     {"role": "assistant", "content": error_msg}
                 )
+                st.session_state.last_related_questions = []
+        except httpx.ConnectError:
+            error_msg = "❌ Не удалось подключиться к серверу. Убедитесь, что бекенд запущен на localhost:8000"
+            message_placeholder.error(error_msg)
+            st.session_state.messages.append(
+                {"role": "assistant", "content": error_msg}
+            )
+        except httpx.TimeoutException:
+            error_msg = "Превышено время ожидания ответа от сервера."
+            message_placeholder.error(error_msg)
+            st.session_state.messages.append(
+                {"role": "assistant", "content": error_msg}
+            )
+        except Exception as e:
+            error_msg = f"Произошла ошибка: {str(e)}"
+            message_placeholder.error(error_msg)
+            st.session_state.messages.append(
+                {"role": "assistant", "content": error_msg}
+            )
+
+# Rating for the last generated answer (before related questions)
+if len(st.session_state.messages) > 0:
+    last_msg_idx = len(st.session_state.messages) - 1
+    last_msg = st.session_state.messages[last_msg_idx]
+    
+    # Show rating for the last assistant message if not yet rated
+    if last_msg["role"] == "assistant" and last_msg_idx not in st.session_state.message_ratings:
+        # Initialize rating in session state if not exists
+        rating_key = f"temp_rating_{last_msg_idx}"
+        prev_rating_key = f"prev_rating_{last_msg_idx}"
+        submitted_key = f"rating_submitted_{last_msg_idx}"
+        
+        if rating_key not in st.session_state:
+            st.session_state[rating_key] = 0  # Start with 0 (no selection)
+        if prev_rating_key not in st.session_state:
+            st.session_state[prev_rating_key] = 0
+        if submitted_key not in st.session_state:
+            st.session_state[submitted_key] = False
+        
+        # Only show stars if not yet submitted
+        if not st.session_state[submitted_key]:
+            # Beautiful interactive star rating
+            col1, col2, col3 = st.columns([1, 2, 1])
+            with col2:
+                rating = st_star_rating(
+                    label="answer_rating",
+                    max_value=5,
+                    default_value=st.session_state.get(rating_key, 0),
+                    key=f"star_rating_{last_msg_idx}"
+                )
+                
+                # Auto-submit when rating changes and is > 0
+                if rating > 0 and rating != st.session_state.get(prev_rating_key, 0):
+                    st.session_state[prev_rating_key] = rating
+                    st.session_state[submitted_key] = True  # Mark as submitted to hide stars immediately
+                    
+                    # Find corresponding question
+                    question = ""
+                    if last_msg_idx > 0 and st.session_state.messages[last_msg_idx-1]["role"] == "user":
+                        question = st.session_state.messages[last_msg_idx-1]["content"]
+                    
+                    # Send feedback to API automatically
+                    try:
+                        with httpx.Client(timeout=10.0) as client:
+                            response = client.post(
+                                f"{settings.search_api_url}/feedback",
+                                json={
+                                    "question": question,
+                                    "answer": last_msg["content"],
+                                    "rating": rating,
+                                    "session_id": st.session_state.session_id
+                                }
+                            )
+                            if response.status_code == 200:
+                                st.session_state.message_ratings[last_msg_idx] = rating
+                                st.balloons()
+                                st.rerun()  # This will hide the stars because condition will be False
+                            else:
+                                # Reset on API error
+                                st.session_state[submitted_key] = False
+                                st.error("Не удалось отправить оценку")
+                    except Exception as e:
+                        logger.error(f"Failed to submit rating: {e}")
+                        st.session_state[submitted_key] = False  # Reset on error
+                        st.error("Не удалось отправить оценку")
+
+# Display related questions if available
+if st.session_state.last_related_questions and len(st.session_state.last_related_questions) > 0:
+    cols = st.columns(min(3, len(st.session_state.last_related_questions)), gap="large")
+    
+    for i, related_question in enumerate(st.session_state.last_related_questions[:3]):
+        with cols[i % 3]:
+            if st.button(related_question, key=f"related_{i}", use_container_width=True):
+                # Clear the related questions to avoid showing them again
+                st.session_state.last_related_questions = []
+                st.session_state.clicked_question = related_question
+                st.rerun()
 
 # Sidebar with stats
 with st.sidebar:
-    st.header("ℹ️ Информация")
+    st.header("Информация")
     
     # Try to get stats
     try:

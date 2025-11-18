@@ -22,7 +22,7 @@ class CollectorServiceSettings(BaseSettings):
         env="SEARCH_API_URL"
     )
     
-    history_limit: int = Field(default=200, env="HISTORY_LIMIT")
+    history_limit: int = Field(default=1000, env="HISTORY_LIMIT")
     min_message_length: int = Field(default=50, env="MIN_MESSAGE_LENGTH")
     max_message_length: int = Field(default=10000, env="MAX_MESSAGE_LENGTH")
     skip_empty_messages: bool = Field(default=False, env="SKIP_EMPTY_MESSAGES")

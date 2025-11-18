@@ -1,5 +1,6 @@
 import logging
-from typing import List, Tuple
+import os
+from typing import List, Tuple, Optional
 from abc import ABC, abstractmethod
 
 import numpy as np
@@ -8,6 +9,79 @@ from services.embedding.config import settings
 
 
 logger = logging.getLogger(__name__)
+
+
+def select_best_gpu() -> Optional[int]:
+    """
+    Select GPU with the most free memory.
+    
+    Returns:
+        GPU device index (0, 1, 2, etc.) or None if no GPU available
+    """
+    try:
+        import torch
+        
+        if not torch.cuda.is_available():
+            logger.info("CUDA not available, will use CPU")
+            return None
+        
+        num_gpus = torch.cuda.device_count()
+        if num_gpus == 0:
+            logger.info("No GPUs found, will use CPU")
+            return None
+        
+        logger.info(f"Found {num_gpus} GPU(s), checking free memory...")
+        
+        # Get free memory for each GPU
+        gpu_memory = []
+        for i in range(num_gpus):
+            try:
+                # Set device context to check this GPU
+                with torch.cuda.device(i):
+                    props = torch.cuda.get_device_properties(i)
+                    total_memory = props.total_memory / 1024**3  # GB
+                    
+                    # Get current memory usage
+                    allocated = torch.cuda.memory_allocated(i) / 1024**3  # GB
+                    reserved = torch.cuda.memory_reserved(i) / 1024**3  # GB
+                    free_memory = total_memory - reserved  # Use reserved as it's more accurate
+                    
+                    gpu_memory.append({
+                        'index': i,
+                        'name': props.name,
+                        'total': total_memory,
+                        'allocated': allocated,
+                        'reserved': reserved,
+                        'free': free_memory
+                    })
+                    
+                    logger.info(
+                        f"GPU {i} ({props.name}): "
+                        f"Total={total_memory:.2f}GB, "
+                        f"Reserved={reserved:.2f}GB, "
+                        f"Free={free_memory:.2f}GB"
+                    )
+            except Exception as e:
+                logger.warning(f"Failed to check GPU {i}: {e}, skipping")
+                continue
+        
+        if not gpu_memory:
+            logger.warning("No accessible GPUs found after checking all devices")
+            return None
+        
+        # Select GPU with most free memory
+        best_gpu = max(gpu_memory, key=lambda x: x['free'])
+        
+        logger.info(
+            f"Selected GPU {best_gpu['index']} ({best_gpu['name']}) "
+            f"with {best_gpu['free']:.2f}GB free memory"
+        )
+        
+        return best_gpu['index']
+        
+    except Exception as e:
+        logger.warning(f"Failed to select best GPU: {e}, will use default")
+        return None
 
 
 class BaseEmbedder(ABC):
@@ -42,11 +116,36 @@ class LocalEmbedder(BaseEmbedder):
         
         logger.info(f"Loading local model: {model_name}")
         try:
-            # Check if CUDA is available
-            device = 'cuda' if torch.cuda.is_available() else 'cpu'
+            # Check if CUDA_VISIBLE_DEVICES is set (for manual GPU selection)
+            cuda_visible = os.environ.get('CUDA_VISIBLE_DEVICES')
+            if cuda_visible:
+                logger.info(f"CUDA_VISIBLE_DEVICES is set to: {cuda_visible}")
+                # If set, use the first visible device (index 0 after filtering)
+                if torch.cuda.is_available():
+                    device = 'cuda:0'
+                    logger.info(f"Using GPU from CUDA_VISIBLE_DEVICES: {torch.cuda.get_device_name(0)}")
+                else:
+                    device = 'cpu'
+                    logger.warning("CUDA_VISIBLE_DEVICES set but CUDA not available, using CPU")
+            else:
+                # Auto-select best GPU with most free memory
+                best_gpu_idx = select_best_gpu()
+                if best_gpu_idx is not None:
+                    device = f'cuda:{best_gpu_idx}'
+                    logger.info(f"Auto-selected GPU {best_gpu_idx}")
+                else:
+                    device = 'cpu'
+                    logger.info("No suitable GPU found, using CPU")
+            
             logger.info(f"Using device: {device}")
-            if torch.cuda.is_available():
-                logger.info(f"GPU: {torch.cuda.get_device_name(0)}, Memory: {torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f} GB")
+            if device.startswith('cuda'):
+                gpu_idx = int(device.split(':')[1]) if ':' in device else 0
+                if torch.cuda.is_available():
+                    props = torch.cuda.get_device_properties(gpu_idx)
+                    logger.info(
+                        f"GPU {gpu_idx} ({props.name}): "
+                        f"Total Memory: {props.total_memory / 1024**3:.1f} GB"
+                    )
             
             # Load model with explicit device
             self.model = SentenceTransformer(model_name, device=device)

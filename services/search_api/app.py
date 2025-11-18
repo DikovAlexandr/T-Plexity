@@ -1,12 +1,14 @@
 import logging
 import time
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from typing import Optional, List
 from datetime import datetime, timedelta
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from services.shared.models import TelegramMessage
@@ -15,6 +17,7 @@ from services.search_api.storage import MessageStorage
 from services.search_api.search_engine import SearchEngine
 from services.search_api.llm_client import LLMClient, A2A_AVAILABLE
 from services.search_api.chat_history import get_chat_history_manager
+from services.search_api.agent_service import AgentService
 
 
 logging.basicConfig(
@@ -23,10 +26,39 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Create separate logger for feedback with file handler
+feedback_logger = logging.getLogger("feedback")
+feedback_logger.setLevel(logging.INFO)
+
+# Create logs directory if it doesn't exist
+import os
+log_dir = "/data/logs"
+os.makedirs(log_dir, exist_ok=True)
+
+# File handler with rotation (max 10MB, keep 10 backups)
+from logging.handlers import RotatingFileHandler
+feedback_file_handler = RotatingFileHandler(
+    os.path.join(log_dir, "feedback.log"),
+    maxBytes=10*1024*1024,  # 10 MB
+    backupCount=10
+)
+feedback_file_handler.setFormatter(
+    logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
+)
+feedback_logger.addHandler(feedback_file_handler)
+
+# Also log to console
+feedback_console_handler = logging.StreamHandler()
+feedback_console_handler.setFormatter(
+    logging.Formatter('%(asctime)s - FEEDBACK - %(message)s')
+)
+feedback_logger.addHandler(feedback_console_handler)
+
 storage: Optional[MessageStorage] = None
 search_engine: Optional[SearchEngine] = None
 llm_client: Optional[LLMClient] = None
 chat_history_manager = None
+agent_service: Optional[AgentService] = None
 start_time: float = time.time()
 
 
@@ -74,7 +106,7 @@ async def cleanup_task():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global storage, search_engine, llm_client, chat_history_manager
+    global storage, search_engine, llm_client, chat_history_manager, agent_service
     
     logger.info(f"Starting {settings.service_name} v{settings.service_version}")
     
@@ -114,6 +146,19 @@ async def lifespan(app: FastAPI):
         else:
             logger.info("Chat history is disabled (REDIS_URL not set)")
             chat_history_manager = None
+        
+        # Initialize agent service if enabled
+        if settings.agent_enabled:
+            try:
+                if not search_engine:
+                    raise RuntimeError("Search engine is required for AgentService")
+                agent_service = AgentService(search_engine)
+                logger.info("Agent service enabled")
+            except Exception as e:
+                logger.error(f"Failed to initialize agent service: {e}", exc_info=True)
+                agent_service = None
+        else:
+            agent_service = None
         
         # Start cleanup task if enabled
         cleanup_task_handle = None
@@ -202,6 +247,32 @@ class AnswerResponse(BaseModel):
     context_documents: int
     search_time_ms: float
     generation_time_ms: float
+    metadata: Optional[dict] = None
+    related_questions: Optional[List[str]] = None
+
+
+class RelatedQuestionsRequest(BaseModel):
+    question: str = Field(..., min_length=1, description="Original question")
+    answer: str = Field(..., min_length=1, description="Answer to the question")
+    num_questions: int = Field(default=3, ge=1, le=5, description="Number of related questions to generate")
+
+
+class RelatedQuestionsResponse(BaseModel):
+    questions: List[str]
+    generation_time_ms: float
+
+
+class FeedbackRequest(BaseModel):
+    question: str = Field(..., min_length=1, description="User's question")
+    answer: str = Field(..., min_length=1, description="Model's answer")
+    rating: int = Field(..., ge=1, le=5, description="Rating from 1 to 5 stars")
+    session_id: Optional[str] = Field(None, description="Session ID")
+    comment: Optional[str] = Field(None, description="Optional user comment")
+
+
+class FeedbackResponse(BaseModel):
+    success: bool
+    message: str
 
 
 class IngestRequest(BaseModel):
@@ -286,120 +357,138 @@ async def generate_answer(request: AnswerRequest):
     if not storage or not search_engine:
         raise HTTPException(status_code=503, detail="Service not initialized")
     
-    if not llm_client:
-        raise HTTPException(
-            status_code=503,
-            detail="LLM service not available. Set LLM_ENABLED=true and LLM_API_URL."
-        )
-    
     try:
-        # Get chat history if session_id provided
-        chat_history = None
+        # Prepare chat history context
+        chat_history_text = None
         history_obj = None
+        history_messages = []
         if request.session_id:
             logger.info(f"Processing request with session_id: {request.session_id}")
-            if chat_history_manager:
-                logger.debug(f"Chat history manager available, enabled: {chat_history_manager.enabled}")
-                if chat_history_manager.enabled:
-                    try:
-                        history_obj = chat_history_manager.get_history(request.session_id)
-                        if history_obj:
-                            logger.info(f"History object retrieved for session {request.session_id}")
-                            if settings.history_context_messages > 0:
-                                chat_history = chat_history_manager.format_history_for_prompt(
-                                    history_obj,
-                                    max_messages=settings.history_context_messages
-                                )
-                                if chat_history:
-                                    logger.info(f"Using {settings.history_context_messages} messages from history for session {request.session_id}")
-                                    logger.debug(f"History preview: {chat_history[:300]}...")
-                                else:
-                                    logger.info(f"No history messages found for session {request.session_id} (empty history)")
-                            else:
-                                logger.debug(f"History context messages is 0, skipping history")
-                        else:
-                            logger.warning(f"Could not get history object for session {request.session_id} (Redis may be unavailable)")
-                    except Exception as e:
-                        logger.error(f"Failed to retrieve chat history: {e}", exc_info=True)
-                else:
-                    logger.warning(f"Chat history manager is disabled (Redis unavailable or not configured)")
+            if chat_history_manager and chat_history_manager.enabled:
+                try:
+                    history_obj = chat_history_manager.get_history(request.session_id)
+                    if history_obj:
+                        if settings.history_context_messages > 0:
+                            chat_history_text = chat_history_manager.format_history_for_prompt(
+                                history_obj,
+                                max_messages=settings.history_context_messages
+                            )
+                        try:
+                            history_messages = history_obj.messages
+                        except Exception as e:
+                            logger.warning(f"Failed to read history messages: {e}")
+                    else:
+                        logger.warning(f"History object not available for session {request.session_id}")
+                except Exception as e:
+                    logger.error(f"Failed to retrieve chat history: {e}", exc_info=True)
             else:
-                logger.warning(f"Chat history manager is not initialized")
+                logger.debug("Chat history manager disabled or not configured")
         else:
             logger.debug("No session_id provided, skipping chat history")
         
-        search_start = time.time()
+        use_agent = settings.agent_enabled and agent_service is not None
+        logger.info(f"[/answer] use_agent={use_agent}, agent_enabled={settings.agent_enabled}, agent_service={agent_service is not None}")
         
-        # First, perform search to get relevant documents
-        search_results = await search_engine.search(
-            query=request.question,
-            k=request.k if request.k <= settings.llm_context_documents else settings.llm_context_documents,
-            filter_channel=request.filter_channel,
-            filter_date_from=request.filter_date_from,
-            filter_date_to=request.filter_date_to,
-            use_bm25_only=request.use_bm25_only
-        )
-        
-        search_time = (time.time() - search_start) * 1000
-        
-        if not search_results:
-            return AnswerResponse(
-                question=request.question,
-                answer="Извините, не найдено релевантных документов для ответа на ваш вопрос.",
-                context_documents=0,
-                search_time_ms=search_time,
-                generation_time_ms=0
+        if use_agent:
+            logger.info(f"[/answer] Using AGENT mode for question: '{request.question[:100]}...'")
+            try:
+                agent_result = await agent_service.generate_answer(
+                    question=request.question,
+                    session_id=request.session_id,
+                    history_messages=history_messages
+                )
+                answer = agent_result.answer
+                search_time = agent_result.search_time_ms
+                generation_time = agent_result.generation_time_ms
+                context_docs = agent_result.context_documents
+                metadata = agent_result.metadata
+                
+                logger.info(f"[/answer] Agent completed: answer_len={len(answer)}, search_time={search_time:.0f}ms, gen_time={generation_time:.0f}ms, docs={context_docs}")
+                
+                if not answer:
+                    logger.error("[/answer] Agent returned empty answer!")
+                    raise HTTPException(
+                        status_code=500,
+                        detail="Agent returned empty response"
+                    )
+            except HTTPException:
+                raise
+            except Exception as e:
+                logger.error(f"[/answer] Agent error: {e}", exc_info=True)
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Agent processing failed: {str(e)}"
+                )
+        else:
+            if not llm_client:
+                raise HTTPException(
+                    status_code=503,
+                    detail="LLM service not available. Set LLM_ENABLED=true and LLM_API_URL."
+                )
+            
+            search_start = time.time()
+            search_results = await search_engine.search(
+                query=request.question,
+                k=request.k if request.k <= settings.llm_context_documents else settings.llm_context_documents,
+                filter_channel=request.filter_channel,
+                filter_date_from=request.filter_date_from,
+                filter_date_to=request.filter_date_to,
+                use_bm25_only=request.use_bm25_only
             )
-        
-        # Generate answer using LLM with optional history
-        generation_start = time.time()
-        answer = await llm_client.answer_question(
-            question=request.question,
-            search_results=search_results,
-            chat_history=chat_history
-        )
-        generation_time = (time.time() - generation_start) * 1000
+            search_time = (time.time() - search_start) * 1000
+            
+            if not search_results:
+                return AnswerResponse(
+                    question=request.question,
+                    answer="Извините, не найдено релевантных документов для ответа на ваш вопрос.",
+                    context_documents=0,
+                    search_time_ms=search_time,
+                    generation_time_ms=0
+                )
+            
+            generation_start = time.time()
+            answer = await llm_client.answer_question(
+                question=request.question,
+                search_results=search_results,
+                chat_history=chat_history_text
+            )
+            generation_time = (time.time() - generation_start) * 1000
+            context_docs = len(search_results)
+            metadata = {
+                "search_query": request.question,
+                "filter_date_from": request.filter_date_from.isoformat() if request.filter_date_from else None,
+                "filter_date_to": request.filter_date_to.isoformat() if request.filter_date_to else None,
+                "mode": "llm",
+            }
         
         # Save to chat history if enabled
-        if request.session_id and chat_history_manager and chat_history_manager.enabled:
+        if request.session_id and chat_history_manager and chat_history_manager.enabled and answer:
             try:
-                # Get or create history object for saving (even if it was None during retrieval)
                 if not history_obj:
-                    logger.info(f"Creating new history object for session {request.session_id}")
                     history_obj = chat_history_manager.get_history(request.session_id)
                 
                 if history_obj:
-                    try:
-                        chat_history_manager.add_user_message(history_obj, request.question)
-                        logger.debug(f"Added user message to history for session {request.session_id}")
-                        
-                        chat_history_manager.add_ai_message(history_obj, answer)
-                        logger.info(f"Saved interaction to history for session {request.session_id}")
-                        
-                        # Verify that messages were saved
-                        try:
-                            saved_messages = history_obj.messages
-                            logger.debug(f"Verified: history now contains {len(saved_messages)} messages for session {request.session_id}")
-                        except Exception as verify_error:
-                            logger.warning(f"Could not verify saved messages: {verify_error}")
-                    except Exception as save_error:
-                        logger.error(f"Failed to save messages to history: {save_error}", exc_info=True)
+                    chat_history_manager.add_user_message(history_obj, request.question)
+                    chat_history_manager.add_ai_message(history_obj, answer)
+                    logger.info(f"Saved interaction to history for session {request.session_id}")
                 else:
-                    logger.warning(f"Could not save to history: history_obj is None for session {request.session_id}")
+                    logger.warning(f"Cannot persist chat history for session {request.session_id}")
             except Exception as e:
                 logger.error(f"Failed to save to chat history: {e}", exc_info=True)
         
         logger.info(
             f"Generated answer for question (search: {search_time:.0f}ms, "
-            f"generation: {generation_time:.0f}ms)"
+            f"generation: {generation_time:.0f}ms, agent={use_agent})"
         )
         
         return AnswerResponse(
             question=request.question,
             answer=answer,
-            context_documents=len(search_results),
+            context_documents=context_docs,
             search_time_ms=search_time,
-            generation_time_ms=generation_time
+            generation_time_ms=generation_time,
+            metadata=metadata,
+            related_questions=None  # Related questions are now generated via separate endpoint
         )
     
     except HTTPException:
@@ -407,6 +496,260 @@ async def generate_answer(request: AnswerRequest):
     except Exception as e:
         logger.error(f"Answer generation error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Answer generation failed: {str(e)}")
+
+
+@app.post("/answer/stream")
+async def generate_answer_stream(request: AnswerRequest):
+    """
+    Stream answer to a question using LLM based on search results.
+    Returns Server-Sent Events (SSE) stream.
+    Supports chat history if session_id is provided and Redis is configured.
+    
+    Requires LLM_ENABLED=true and LLM_API_URL to be configured.
+    """
+    if not storage or not search_engine:
+        raise HTTPException(status_code=503, detail="Service not initialized")
+    
+    use_agent = settings.agent_enabled and agent_service is not None
+    if not use_agent and not llm_client:
+        raise HTTPException(
+            status_code=503,
+            detail="LLM service not available. Set LLM_ENABLED=true and LLM_API_URL."
+        )
+    
+    async def generate():
+        try:
+            # Get chat history if session_id provided
+            chat_history = None
+            history_obj = None
+            history_messages = []
+            if request.session_id and chat_history_manager and chat_history_manager.enabled:
+                try:
+                    history_obj = chat_history_manager.get_history(request.session_id)
+                    if history_obj and settings.history_context_messages > 0:
+                        chat_history = chat_history_manager.format_history_for_prompt(
+                            history_obj,
+                            max_messages=settings.history_context_messages
+                        )
+                    if history_obj:
+                        try:
+                            history_messages = history_obj.messages
+                        except Exception as e:
+                            logger.warning(f"Failed to read history messages: {e}")
+                except Exception as e:
+                    logger.warning(f"Failed to retrieve chat history: {e}")
+            
+            if use_agent:
+                logger.info(f"[/answer/stream] Using AGENT stream mode for question: '{request.question[:100]}...'")
+                full_answer = ""
+                chunk_count = 0
+                try:
+                    async for event in agent_service.stream_answer(
+                        question=request.question,
+                        session_id=request.session_id,
+                        history_messages=history_messages
+                    ):
+                        event_type = event.get("type")
+                        if event_type == "chunk":
+                            chunk = event.get("content", "")
+                            if chunk:
+                                full_answer += chunk
+                                chunk_count += 1
+                                yield f"data: {json.dumps({'type': 'chunk', 'content': chunk})}\n\n"
+                        elif event_type == "search_complete":
+                            payload = {
+                                "type": "search_complete",
+                                "search_time_ms": event.get("search_time_ms", 0),
+                                "context_documents": event.get("context_documents", 0),
+                            }
+                            logger.debug(f"[/answer/stream] Search complete: {payload}")
+                            yield f"data: {json.dumps(payload)}\n\n"
+                        elif event_type == "complete":
+                            payload = {
+                                "type": "complete",
+                                "generation_time_ms": event.get("generation_time_ms", 0),
+                            }
+                            if event.get("metadata"):
+                                payload["metadata"] = event["metadata"]
+                            logger.info(f"[/answer/stream] Agent stream complete: {chunk_count} chunks, {len(full_answer)} chars")
+                            yield f"data: {json.dumps(payload)}\n\n"
+                        elif event_type == "error":
+                            error_msg = event.get('message', 'Неизвестная ошибка агента')
+                            logger.error(f"[/answer/stream] Agent error event: {error_msg}")
+                            yield f"data: {json.dumps({'type': 'error', 'message': error_msg})}\n\n"
+                            return
+                    
+                    final_answer = agent_service.get_last_answer(request.session_id) or full_answer
+                    if request.session_id and chat_history_manager and chat_history_manager.enabled and final_answer:
+                        try:
+                            if not history_obj:
+                                history_obj = chat_history_manager.get_history(request.session_id)
+                            if history_obj:
+                                chat_history_manager.add_user_message(history_obj, request.question)
+                                chat_history_manager.add_ai_message(history_obj, final_answer)
+                                logger.debug(f"[/answer/stream] Saved to history for session {request.session_id}")
+                        except Exception as e:
+                            logger.warning(f"Failed to save streamed interaction to history: {e}")
+                except Exception as e:
+                    logger.error(f"[/answer/stream] Agent streaming error: {e}", exc_info=True)
+                    yield f"data: {json.dumps({'type': 'error', 'message': f'Ошибка стриминга агента: {str(e)}'})}\n\n"
+                return
+            
+            search_start = time.time()
+            search_results = await search_engine.search(
+                query=request.question,
+                k=request.k if request.k <= settings.llm_context_documents else settings.llm_context_documents,
+                filter_channel=request.filter_channel,
+                filter_date_from=request.filter_date_from,
+                filter_date_to=request.filter_date_to,
+                use_bm25_only=request.use_bm25_only
+            )
+            
+            search_time = (time.time() - search_start) * 1000
+            
+            if not search_results:
+                yield f"data: {json.dumps({'type': 'error', 'message': 'Извините, не найдено релевантных документов для ответа на ваш вопрос.'})}\n\n"
+                return
+            
+            yield f"data: {json.dumps({'type': 'search_complete', 'search_time_ms': search_time, 'context_documents': len(search_results)})}\n\n"
+            
+            generation_start = time.time()
+            full_answer = ""
+            
+            async for chunk in llm_client.answer_question_stream(
+                question=request.question,
+                search_results=search_results,
+                chat_history=chat_history
+            ):
+                full_answer += chunk
+                yield f"data: {json.dumps({'type': 'chunk', 'content': chunk})}\n\n"
+            
+            generation_time = (time.time() - generation_start) * 1000
+            
+            yield f"data: {json.dumps({{'type': 'complete', 'generation_time_ms': generation_time}})}\n\n"
+            
+            if request.session_id and chat_history_manager and chat_history_manager.enabled and full_answer:
+                try:
+                    if not history_obj:
+                        history_obj = chat_history_manager.get_history(request.session_id)
+                    
+                    if history_obj:
+                        chat_history_manager.add_user_message(history_obj, request.question)
+                        chat_history_manager.add_ai_message(history_obj, full_answer)
+                        logger.info(f"Saved streamed interaction to history for session {request.session_id}")
+                except Exception as e:
+                    logger.warning(f"Failed to save streamed interaction to history: {e}")
+        
+        except Exception as e:
+            logger.error(f"Streaming error: {e}", exc_info=True)
+            yield f"data: {json.dumps({'type': 'error', 'message': f'Ошибка генерации ответа: {str(e)}'})}\n\n"
+    
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no"  # Disable nginx buffering
+        }
+    )
+
+
+@app.post("/generate_related_questions", response_model=RelatedQuestionsResponse)
+async def generate_related_questions(request: RelatedQuestionsRequest):
+    """
+    Generate related questions based on the original question and answer.
+    Uses a separate LLM call with a specialized prompt for better reliability.
+    
+    This endpoint is called after the main answer is generated to suggest
+    follow-up questions to the user.
+    """
+    if not llm_client:
+        raise HTTPException(
+            status_code=503,
+            detail="LLM service not available. Set LLM_ENABLED=true and LLM_API_URL."
+        )
+    
+    try:
+        generation_start = time.time()
+        
+        # Create a specialized prompt for generating related questions
+        prompt = f"""Ты - эксперт по финансам и инвестициям. На основе заданного вопроса и ответа, сгенерируй {request.num_questions} связанных вопроса.
+
+Оригинальный вопрос: {request.question}
+
+Ответ на него: {request.answer[:500]}...
+
+ЗАДАЧА: Сгенерируй {request.num_questions} связанных вопроса, которые:
+1. Углубляют тему оригинального вопроса
+2. Раскрывают смежные аспекты
+3. Помогают пользователю лучше понять тему
+4. Относятся к сфере финансов и инвестиций
+
+ВАЖНО:
+- Вопросы должны быть конкретными и практичными
+- НЕ повторяй оригинальный вопрос
+- Каждый вопрос должен быть самодостаточным (понятным без контекста)
+- НЕ используй эмодзи или смайлики
+- Вопросы должны быть короткими (до 15 слов)
+
+ФОРМАТ ОТВЕТА (строго придерживайся):
+1. [Первый связанный вопрос]
+2. [Второй связанный вопрос]
+3. [Третий связанный вопрос]
+
+Только вопросы, без дополнительных пояснений."""
+
+        # Call LLM via OpenAI-compatible API
+        if llm_client.provider == 'openai':
+            response = await llm_client.openai_client.chat.completions.create(
+                model=llm_client.model_name,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=300,
+                temperature=0.8,  # Higher temperature for more creative questions
+            )
+            raw_response = response.choices[0].message.content
+        else:
+            # Fallback for other providers
+            raw_response = await llm_client._answer_with_a2a(prompt)
+        
+        generation_time = (time.time() - generation_start) * 1000
+        
+        # Parse the questions from the response
+        questions = []
+        for line in raw_response.split('\n'):
+            line = line.strip()
+            if line and (line[0].isdigit() or line.startswith('-')):
+                # Remove numbering prefix (1., 2., 1), 2), -, etc.)
+                question = line.lstrip('0123456789.)-• ').strip()
+                if question and len(question) > 10:  # Minimum length check
+                    questions.append(question)
+        
+        # Ensure we have the requested number of questions
+        questions = questions[:request.num_questions]
+        
+        if not questions:
+            logger.warning("Failed to parse related questions from LLM response")
+            # Fallback generic questions based on the original question
+            questions = [
+                f"Какие риски связаны с {request.question.lower().split()[0]}?",
+                f"Какие альтернативы существуют?",
+                f"Как это влияет на портфель инвестора?"
+            ][:request.num_questions]
+        
+        logger.info(f"Generated {len(questions)} related questions in {generation_time:.0f}ms")
+        
+        return RelatedQuestionsResponse(
+            questions=questions,
+            generation_time_ms=generation_time
+        )
+    
+    except Exception as e:
+        logger.error(f"Error generating related questions: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to generate related questions: {str(e)}"
+        )
 
 
 @app.post("/ingest")
@@ -565,6 +908,46 @@ async def clear_chat_history(request: ClearHistoryRequest):
     except Exception as e:
         logger.error(f"Failed to clear chat history: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to clear history: {str(e)}")
+
+
+@app.post("/feedback", response_model=FeedbackResponse)
+async def submit_feedback(request: FeedbackRequest):
+    """
+    Submit user feedback/rating for an answer.
+    Logs the question, answer, and rating to a persistent file for analysis.
+    """
+    try:
+        # Log feedback to file
+        feedback_data = {
+            "timestamp": datetime.now().isoformat(),
+            "session_id": request.session_id or "anonymous",
+            "rating": request.rating,
+            "question": request.question[:200],  # Truncate for log readability
+            "answer": request.answer[:300],  # Truncate for log readability
+            "comment": request.comment or ""
+        }
+        
+        # Log as structured JSON for easy parsing
+        feedback_logger.info(json.dumps(feedback_data, ensure_ascii=False))
+        
+        # Also log to console with more readable format
+        logger.info(
+            f"[FEEDBACK] Rating: {request.rating}/5 stars | "
+            f"Session: {request.session_id or 'anonymous'} | "
+            f"Question: {request.question[:100]}..."
+        )
+        
+        return FeedbackResponse(
+            success=True,
+            message="Thank you for your feedback!"
+        )
+    
+    except Exception as e:
+        logger.error(f"Error saving feedback: {e}", exc_info=True)
+        return FeedbackResponse(
+            success=False,
+            message="Failed to save feedback"
+        )
 
 
 @app.post("/cleanup")

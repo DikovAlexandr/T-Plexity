@@ -7,7 +7,7 @@ from datetime import datetime
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
-from aiogram.enums import ParseMode
+from aiogram.enums import ParseMode, ChatAction
 from aiogram.client.default import DefaultBotProperties
 
 from services.shared.http_client import ServiceClient
@@ -211,8 +211,18 @@ async def handle_search(message: Message):
     
     # Check if LLM answers are enabled
     if settings.enable_llm_answers:
-        # Show "generating" message
-        generating_msg = await message.answer("Генерирую ответ...")
+        # Show typing animation (needs to be sent periodically)
+        async def keep_typing():
+            while True:
+                try:
+                    await bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.TYPING)
+                    await asyncio.sleep(5)  # Telegram typing action lasts ~5 seconds
+                except asyncio.CancelledError:
+                    break
+                except Exception:
+                    break
+        
+        typing_task = asyncio.create_task(keep_typing())
         
         try:
             # Generate answer using LLM with session_id (user_id for Telegram)
@@ -225,6 +235,13 @@ async def handle_search(message: Message):
                     "session_id": session_id
                 }
             )
+            
+            # Cancel typing animation
+            typing_task.cancel()
+            try:
+                await typing_task
+            except asyncio.CancelledError:
+                pass
             
             answer = answer_response.get('answer', '')
             context_docs = answer_response.get('context_documents', 0)
@@ -247,17 +264,21 @@ async def handle_search(message: Message):
                 answer_text += f"<i>Использовано документов: {context_docs}</i>\n"
                 answer_text += f"<i>Поиск: {search_sec:.2f}с, Генерация: {gen_sec:.2f}с</i>"
                 
-                await generating_msg.edit_text(answer_text, disable_web_page_preview=True)
+                await message.answer(answer_text, disable_web_page_preview=True)
             else:
-                await generating_msg.edit_text(
-                    "Не удалось сгенерировать ответ. Попробуйте позже."
-                )
+                await message.answer("Не удалось сгенерировать ответ. Попробуйте позже.")
         
         except Exception as e:
             logger.error(f"Answer generation error: {e}", exc_info=True)
+            # Cancel typing animation
+            typing_task.cancel()
+            try:
+                await typing_task
+            except asyncio.CancelledError:
+                pass
             # Fallback to regular search
-            await generating_msg.edit_text("Ищу информацию...")
-            await handle_search_results(message, query, generating_msg)
+            await message.answer("Ищу информацию...")
+            await handle_search_results(message, query, None)
     else:
         # Regular search mode
         searching_msg = await message.answer("Ищу информацию...")

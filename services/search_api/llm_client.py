@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, AsyncIterator
 from uuid import uuid4
 import httpx
 
@@ -101,11 +101,67 @@ class LLMClient:
             else:
                 raise ValueError(f"Unknown provider: {self.provider}")
             
-            logger.info("Successfully received answer from LLM")
+            logger.info(f"[LLM] Successfully received answer: {len(answer)} chars")
+            logger.info(f"[LLM] Answer preview: {answer[:200]}...")
             return answer
         
         except Exception as e:
             logger.error(f"Failed to get answer from LLM: {str(e)}", exc_info=True)
+            raise
+    
+    async def answer_question_stream(
+        self,
+        question: str,
+        search_results: List[SearchResult],
+        chat_history: Optional[str] = None
+    ) -> AsyncIterator[str]:
+        """
+        Stream answer to a question using the LLM based on provided search results.
+        
+        Args:
+            question: User's question
+            search_results: List of SearchResult objects from search
+            chat_history: Optional formatted chat history string to include in prompt
+            
+        Yields:
+            Chunks of LLM's answer as strings
+        """
+        full_answer = ""
+        chunk_count = 0
+        try:
+            logger.info(f"[LLM STREAM] Starting with {len(search_results)} context documents using {self.provider}")
+            
+            # Build context from search results
+            context = self._build_context(search_results)
+            
+            # Create prompt with optional history
+            prompt = self._create_prompt(question, context, chat_history)
+            
+            # Call LLM API based on provider
+            if self.provider == 'openai':
+                async for chunk in self._answer_with_openai_stream(prompt):
+                    full_answer += chunk
+                    chunk_count += 1
+                    yield chunk
+            elif self.provider == 'a2a':
+                # A2A doesn't support streaming, fallback to regular answer
+                logger.warning("A2A provider doesn't support streaming, using regular answer")
+                answer = await self._answer_with_a2a(prompt)
+                full_answer = answer
+                # Simulate streaming by yielding in chunks
+                words = answer.split()
+                for i, word in enumerate(words):
+                    chunk_count += 1
+                    yield word + (" " if i < len(words) - 1 else "")
+                    await asyncio.sleep(0.01)  # Small delay for smooth streaming
+            else:
+                raise ValueError(f"Unknown provider: {self.provider}")
+            
+            logger.info(f"[LLM STREAM] Completed: {chunk_count} chunks, {len(full_answer)} chars")
+            logger.info(f"[LLM STREAM] Answer preview: {full_answer[:200]}...")
+        
+        except Exception as e:
+            logger.error(f"Failed to stream answer from LLM: {str(e)}", exc_info=True)
             raise
     
     async def _answer_with_openai(self, prompt: str) -> str:
@@ -136,6 +192,38 @@ class LLMClient:
         
         except Exception as e:
             logger.error(f"OpenAI API error: {str(e)}", exc_info=True)
+            raise
+    
+    async def _answer_with_openai_stream(self, prompt: str) -> AsyncIterator[str]:
+        """
+        Stream answer using OpenAI-compatible API (vLLM).
+        
+        Args:
+            prompt: Formatted prompt
+            
+        Yields:
+            Chunks of LLM's answer
+        """
+        try:
+            stream = await self.openai_client.chat.completions.create(
+                model=self.model_name,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": prompt,
+                    }
+                ],
+                max_tokens=2000,
+                temperature=0.7,
+                stream=True,
+            )
+            
+            async for chunk in stream:
+                if chunk.choices[0].delta.content:
+                    yield chunk.choices[0].delta.content
+        
+        except Exception as e:
+            logger.error(f"OpenAI streaming API error: {str(e)}", exc_info=True)
             raise
     
     async def _answer_with_a2a(self, prompt: str) -> str:
@@ -243,33 +331,72 @@ class LLMClient:
 Вопрос пользователя: {question}
 """
         
-        prompt = f"""Ты - специалист в области финансов и инвестиций. Твоя задача - отвечать на вопросы, базируясь на контексте, который ты получишь.
+        # Определяем сложность вопроса для адаптации стиля
+        question_lower = question.lower()
+        question_words = question.split()
+        
+        # Простые вопросы: короткие или с простыми вопросительными словами
+        simple_indicators = ['что', 'когда', 'где', 'кто', 'сколько', 'какой', 'какая', 'какие', 'как', 'почему']
+        is_simple_question = (
+            len(question_words) < 8 or
+            any(word in question_lower for word in simple_indicators)
+        )
+        
+        # Complex questions: analytical, requiring thought
+        complex_indicators = [
+            'анализ', 'прогноз', 'тренд', 'стратегия', 'оценка', 'сравнение', 
+            'влияние', 'перспективы', 'риск', 'портфель', 'диверсификация',
+            'корреляция', 'волатильность', 'ликвидность', 'доходность'
+        ]
+        is_complex_question = (
+            any(word in question_lower for word in complex_indicators) or
+            len(question_words) > 15
+        )
+        
+        # Determine the answer style
+        if is_simple_question and not is_complex_question:
+            style_instruction = "Используй простой и понятный язык, избегай сложных терминов. Отвечай кратко и по делу."
+        elif is_complex_question:
+            style_instruction = "Используй профессиональную терминологию и давай развернутый анализ с обоснованием."
+        else:
+            style_instruction = "Адаптируй уровень сложности формулировки под характер вопроса пользователя."
+        
+        prompt = f"""Ты - специалист в области финансов и инвестиций. Отвечай строго, профессионально и лаконично.
+
+КРИТИЧЕСКИ ВАЖНЫЕ ОГРАНИЧЕНИЯ:
+1. СТРОГО ЗАПРЕЩЕНО использовать эмодзи, смайлики или любые графические символы
+2. ОТВЕЧАЙ ТОЛЬКО на вопросы из сферы финансов, инвестиций, экономики и бизнеса
+3. Если вопрос НЕ по теме (о погоде, рецептах, развлечениях и т.д.), отвечай ТОЛЬКО: "Я отвечаю только на вопросы из сфер финансов и инвестиций"
+4. НЕ отвечай на вопросы, требующие медицинских, юридических или других профессиональных консультаций вне финансов
+
+СТИЛЬ ОТВЕТА:
+- {style_instruction}
+- Отвечай КОРОТКО и ПО ДЕЛУ, без лишних слов
+- Будь точным и фактологичным
+- Избегай общих фраз и "воды"
+- Используй только текст, никаких эмодзи или смайликов
 
 Контекст (релевантные посты из Telegram-каналов):
 
 {context}
 {history_section}
-Инструкции по форматированию:
-
-1. Используй ТОЛЬКО HTML-теги для форматирования:
-   - Для жирного текста: <b>текст</b>
-   - Для курсива: <i>текст</i>
-   - Для ссылок: <a href="URL">текст ссылки</a>
-   - НЕ используй Markdown (**, __, []()), только HTML!
-
-2. Отвечай на основе предоставленного контекста
-3. Учитывай контекст предыдущих сообщений, если они есть
-4. Отвечай только на вопросы из сферы финансов, инвестиций и бизнеса. Если вопрос не по теме, ответь "Я могу отвечать только на вопросы из сфер финансов и инвестиций"
-5. Давай конкретный и структурированный ответ
-6. В конце ОБЯЗАТЕЛЬНО добавь раздел с источниками в ТОЧНО таком формате:
-
-<b>Источники:</b>
-• <a href="https://t.me/channel/123">Канал @channel, 15.11.2024</a>
-• <a href="https://t.me/channel/456">Канал @channel2, 14.11.2024</a>
-
-Перечисли ВСЕ посты из контекста, которые ты использовал в ответе.
-
-Ответ:"""
+       ФОРМАТИРОВАНИЕ:
+       
+       1. Используй ТОЛЬКО HTML-теги:
+          - <b>текст</b> для жирного
+          - <i>текст</i> для курсива
+          - <a href="URL">текст</a> для ссылок
+          - НЕ используй Markdown
+       
+       2. Отвечай ТОЛЬКО на основе предоставленного контекста
+       3. В конце ОБЯЗАТЕЛЬНО добавь источники в формате:
+       
+       <b>Источники:</b>
+       • <a href="URL">Канал @channel, ДД.ММ.ГГГГ</a>
+       
+       Перечисли ВСЕ использованные посты из контекста.
+       
+       Ответ:"""
         
         return prompt
     
